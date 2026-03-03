@@ -13,6 +13,8 @@ const SpotlightPanel = {
   maxRequests: 500,
   expanded: new Set(), // Set of expanded request IDs
   activeTab: {},    // Map of request ID -> active detail tab
+  starred: new Set(),       // Set of starred request IDs (in-session)
+  starredKeys: new Set(),   // Set of starred "METHOD|url" keys (for persistence across reload)
   isPaused: false,
   isVisible: true,
   isCollapsed: false,
@@ -96,6 +98,22 @@ const SpotlightPanel = {
           this._btnPause.classList.add('active');
         }
       });
+    } catch { /* ignore */ }
+
+    // Restore starred keys (method|url)
+    try {
+      chrome.storage?.local?.get(['spotlightStarred'], (data) => {
+        const keys = data?.spotlightStarred;
+        if (Array.isArray(keys)) {
+          this.starredKeys = new Set(keys);
+        }
+      });
+    } catch { /* ignore */ }
+  },
+
+  _saveStarred() {
+    try {
+      chrome.storage?.local?.set({ spotlightStarred: Array.from(this.starredKeys) });
     } catch { /* ignore */ }
   },
 
@@ -380,11 +398,17 @@ const SpotlightPanel = {
       this.requests[existing] = data;
     } else {
       this.requests.push(data);
+      // Auto-star if this endpoint was previously starred
+      const persistKey = data.method + '|' + data.url;
+      if (this.starredKeys.has(persistKey)) {
+        this.starred.add(data.id);
+      }
       // Enforce circular buffer
       while (this.requests.length > this.maxRequests) {
         const removed = this.requests.shift();
         this.expanded.delete(removed.id);
         delete this.activeTab[removed.id];
+        this.starred.delete(removed.id);
       }
     }
 
@@ -453,11 +477,32 @@ const SpotlightPanel = {
     const summary = document.createElement('div');
     summary.className = 'request-summary';
 
-    // Type icon (F for fetch, X for XHR)
-    const typeIcon = document.createElement('span');
-    typeIcon.className = 'request-type-icon';
-    typeIcon.textContent = req.type === 'fetch' ? 'F' : 'X';
-    typeIcon.title = req.type === 'fetch' ? 'fetch()' : 'XMLHttpRequest';
+    // Star toggle
+    const isStarred = this.starred.has(req.id);
+    const starBtn = document.createElement('span');
+    starBtn.className = 'request-star' + (isStarred ? ' starred' : '');
+    starBtn.innerHTML = isStarred
+      ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1"><polygon points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26"/></svg>'
+      : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26"/></svg>';
+    starBtn.title = isStarred ? 'Unstar' : 'Star';
+    starBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const persistKey = req.method + '|' + req.url;
+      if (this.starred.has(req.id)) {
+        this.starred.delete(req.id);
+        this.starredKeys.delete(persistKey);
+        starBtn.classList.remove('starred');
+        starBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26"/></svg>';
+        starBtn.title = 'Star';
+      } else {
+        this.starred.add(req.id);
+        this.starredKeys.add(persistKey);
+        starBtn.classList.add('starred');
+        starBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1"><polygon points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26"/></svg>';
+        starBtn.title = 'Unstar';
+      }
+      this._saveStarred();
+    });
 
     // Method badge
     const method = document.createElement('span');
@@ -495,13 +540,15 @@ const SpotlightPanel = {
     duration.className = 'request-duration';
     duration.textContent = req.pending ? '' : (req.duration >= 1000 ? (req.duration / 1000).toFixed(1) + 's' : req.duration + 'ms');
 
-    summary.appendChild(typeIcon);
+    summary.appendChild(starBtn);
     summary.appendChild(method);
     summary.appendChild(urlEl);
     summary.appendChild(status);
     summary.appendChild(duration);
 
-    summary.addEventListener('click', () => {
+    summary.addEventListener('click', (e) => {
+      // Don't toggle expand when clicking the star
+      if (e.target.closest('.request-star')) return;
       if (this.expanded.has(req.id)) {
         this.expanded.delete(req.id);
       } else {
@@ -550,6 +597,23 @@ const SpotlightPanel = {
       });
       tabs.appendChild(btn);
     });
+
+    // Spacer to push close button to right
+    const spacer = document.createElement('div');
+    spacer.style.flex = '1';
+    tabs.appendChild(spacer);
+
+    // Close button
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'detail-tab detail-close';
+    closeBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    closeBtn.title = 'Close';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.expanded.delete(req.id);
+      this.renderList();
+    });
+    tabs.appendChild(closeBtn);
 
     detail.appendChild(tabs);
 

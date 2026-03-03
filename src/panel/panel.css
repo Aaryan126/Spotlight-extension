@@ -24,7 +24,8 @@
 .json-tree *,
 .plain-text *,
 .headers-table *,
-.request-summary *{
+.request-summary *,
+.detail-close *{
   font-family: inherit;
 }
 
@@ -397,12 +398,32 @@
   font-family: 'Fira Code', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
 }
 
-.request-type-icon {
-  font-size: 11px;
-  color: #8a9886;
+/* ─── Star Toggle ──────────────────────────────────── */
+
+.request-star {
   flex-shrink: 0;
-  width: 16px;
-  text-align: center;
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #d4ddd2;
+  cursor: pointer;
+  transition: color 0.12s, transform 0.12s;
+}
+
+.request-star:hover {
+  color: #d4a017;
+  transform: scale(1.2);
+}
+
+.request-star.starred {
+  color: #d4a017;
+}
+
+.request-star svg {
+  width: 14px;
+  height: 14px;
 }
 
 /* ─── Expanded Detail View ─────────────────────────── */
@@ -445,6 +466,19 @@
 .detail-tab.active {
   color: #2d7a4f;
   border-bottom-color: #2d7a4f;
+}
+
+.detail-close {
+  padding: 6px 10px;
+  border-bottom: none !important;
+  color: #8a9886;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.detail-close:hover {
+  color: #c44030;
 }
 
 .detail-content {
