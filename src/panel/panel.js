@@ -16,11 +16,12 @@ const SpotlightPanel = {
   isPaused: false,
   isVisible: true,
   isCollapsed: false,
+  isPinned: false,
 
   // Drag state
   _drag: { active: false, startX: 0, startY: 0, startLeft: 0, startTop: 0 },
   // Resize state
-  _resize: { active: false, startX: 0, startY: 0, startW: 0, startH: 0 },
+  _resize: { active: false, edge: null, startX: 0, startY: 0, startW: 0, startH: 0 },
 
   /**
    * Initialize the panel inside the given shadow root.
@@ -30,6 +31,72 @@ const SpotlightPanel = {
     this._cssText = cssText;
     this._buildPanel();
     this._bindEvents();
+    this._restoreState();
+  },
+
+  // ─── Persistence ──────────────────────────────────────────────
+
+  _saveState() {
+    try {
+      const rect = this.panel.getBoundingClientRect();
+      const state = {
+        width: this.panel.style.width || null,
+        maxHeight: this.panel.style.maxHeight || null,
+        left: this.panel.style.left || null,
+        top: this.panel.style.top || null,
+        // Only save positioned values if user has moved/resized (not defaults)
+        hasCustomPosition: this.panel.style.left !== '' && this.panel.style.left !== 'auto',
+        isPinned: this.isPinned,
+        isCollapsed: this.isCollapsed,
+        isPaused: this.isPaused
+      };
+      chrome.storage?.local?.set({ spotlightPanelState: state });
+    } catch { /* ignore */ }
+  },
+
+  _restoreState() {
+    try {
+      chrome.storage?.local?.get(['spotlightPanelState'], (data) => {
+        const state = data?.spotlightPanelState;
+        if (!state) return;
+
+        // Restore size
+        if (state.width) this.panel.style.width = state.width;
+        if (state.maxHeight) this.panel.style.maxHeight = state.maxHeight;
+
+        // Restore position
+        if (state.hasCustomPosition && state.left && state.top) {
+          this.panel.style.left = state.left;
+          this.panel.style.top = state.top;
+          this.panel.style.right = 'auto';
+          this.panel.style.bottom = 'auto';
+        }
+
+        // Restore pinned
+        if (state.isPinned) {
+          this.isPinned = true;
+          this._btnPin.classList.add('active');
+          this._btnPin.title = 'Unpin position';
+          this._titlebar.style.cursor = 'default';
+        }
+
+        // Restore collapsed
+        if (state.isCollapsed) {
+          this.isCollapsed = true;
+          this.panel.classList.add('hidden');
+          this.fab.classList.remove('hidden');
+        }
+
+        // Restore paused
+        if (state.isPaused) {
+          this.isPaused = true;
+          this._btnPause.querySelector('.icon-pause').style.display = 'none';
+          this._btnPause.querySelector('.icon-play').style.display = '';
+          this._btnPause.title = 'Resume capture';
+          this._btnPause.classList.add('active');
+        }
+      });
+    } catch { /* ignore */ }
   },
 
   _buildPanel() {
@@ -48,10 +115,14 @@ const SpotlightPanel = {
     this.panel = document.createElement('div');
     this.panel.className = 'spotlight-panel';
 
-    // Resize handle
-    const resizeHandle = document.createElement('div');
-    resizeHandle.className = 'spotlight-resize';
-    this.panel.appendChild(resizeHandle);
+    // Resize handles — all edges and corners
+    const edges = ['top', 'bottom', 'left', 'right', 'top-left', 'top-right', 'bottom-left', 'bottom-right'];
+    edges.forEach(edge => {
+      const handle = document.createElement('div');
+      handle.className = 'spotlight-resize spotlight-resize-' + edge;
+      handle.dataset.edge = edge;
+      this.panel.appendChild(handle);
+    });
 
     // Title bar
     const titlebar = document.createElement('div');
@@ -63,9 +134,19 @@ const SpotlightPanel = {
         <span class="request-count"></span>
       </div>
       <div class="spotlight-controls">
-        <button class="btn-pause" title="Pause capture">&#9646;&#9646;</button>
-        <button class="btn-clear" title="Clear all">&#10005;</button>
-        <button class="btn-collapse" title="Minimize">&minus;</button>
+        <button class="btn-pin" title="Pin position">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4v6l-2 4v2h10v-2l-2-4V4"/><line x1="12" y1="16" x2="12" y2="22"/><line x1="8" y1="4" x2="16" y2="4"/></svg>
+        </button>
+        <button class="btn-pause" title="Pause capture">
+          <svg class="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+          <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:none"><polygon points="6,4 20,12 6,20"/></svg>
+        </button>
+        <button class="btn-collapse" title="Minimize">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <button class="btn-clear" title="Clear all">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
     `;
     this.panel.appendChild(titlebar);
@@ -116,10 +197,10 @@ const SpotlightPanel = {
     this._methodFilter = filters.querySelector('.filter-method');
     this._statusFilter = filters.querySelector('.filter-status');
     this._searchFilter = filters.querySelector('.filter-search');
+    this._btnPin = titlebar.querySelector('.btn-pin');
     this._btnPause = titlebar.querySelector('.btn-pause');
     this._btnClear = titlebar.querySelector('.btn-clear');
     this._btnCollapse = titlebar.querySelector('.btn-collapse');
-    this._resizeHandle = resizeHandle;
   },
 
   _bindEvents() {
@@ -143,13 +224,25 @@ const SpotlightPanel = {
       }, 150);
     });
 
+    // Pin/unpin position
+    this._btnPin.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.isPinned = !this.isPinned;
+      this._btnPin.classList.toggle('active', this.isPinned);
+      this._btnPin.title = this.isPinned ? 'Unpin position' : 'Pin position';
+      this._titlebar.style.cursor = this.isPinned ? 'default' : 'grab';
+      this._saveState();
+    });
+
     // Pause/resume
     this._btnPause.addEventListener('click', (e) => {
       e.stopPropagation();
       this.isPaused = !this.isPaused;
-      this._btnPause.innerHTML = this.isPaused ? '&#9654;' : '&#9646;&#9646;';
+      this._btnPause.querySelector('.icon-pause').style.display = this.isPaused ? 'none' : '';
+      this._btnPause.querySelector('.icon-play').style.display = this.isPaused ? '' : 'none';
       this._btnPause.title = this.isPaused ? 'Resume capture' : 'Pause capture';
       this._btnPause.classList.toggle('active', this.isPaused);
+      this._saveState();
     });
 
     // Clear
@@ -169,6 +262,7 @@ const SpotlightPanel = {
       this.panel.classList.add('hidden');
       this.fab.classList.remove('hidden');
       this._updateFabBadge();
+      this._saveState();
     });
 
     // Expand from FAB
@@ -176,11 +270,13 @@ const SpotlightPanel = {
       this.isCollapsed = false;
       this.fab.classList.add('hidden');
       this.panel.classList.remove('hidden');
+      this._saveState();
     });
 
     // Drag to reposition
     this._titlebar.addEventListener('mousedown', (e) => {
       if (e.target.closest('.spotlight-controls')) return;
+      if (this.isPinned) return;
       this._drag.active = true;
       this._drag.startX = e.clientX;
       this._drag.startY = e.clientY;
@@ -190,17 +286,20 @@ const SpotlightPanel = {
       e.preventDefault();
     });
 
-    // Resize
-    this._resizeHandle.addEventListener('mousedown', (e) => {
-      this._resize.active = true;
-      this._resize.startX = e.clientX;
-      this._resize.startY = e.clientY;
-      const rect = this.panel.getBoundingClientRect();
-      this._resize.startW = rect.width;
-      this._resize.startH = rect.height;
-      this._resize.startLeft = rect.left;
-      this._resize.startTop = rect.top;
-      e.preventDefault();
+    // Resize — all edges and corners
+    this.panel.querySelectorAll('.spotlight-resize').forEach(handle => {
+      handle.addEventListener('mousedown', (e) => {
+        this._resize.active = true;
+        this._resize.edge = handle.dataset.edge;
+        this._resize.startX = e.clientX;
+        this._resize.startY = e.clientY;
+        const rect = this.panel.getBoundingClientRect();
+        this._resize.startW = rect.width;
+        this._resize.startH = rect.height;
+        this._resize.startLeft = rect.left;
+        this._resize.startTop = rect.top;
+        e.preventDefault();
+      });
     });
 
     // Shared mousemove/mouseup — attach to document so drag works outside panel
@@ -208,31 +307,52 @@ const SpotlightPanel = {
       if (this._drag.active) {
         const dx = e.clientX - this._drag.startX;
         const dy = e.clientY - this._drag.startY;
-        const newLeft = this._drag.startLeft + dx;
-        const newTop = this._drag.startTop + dy;
-        this.panel.style.left = newLeft + 'px';
-        this.panel.style.top = newTop + 'px';
+        this.panel.style.left = (this._drag.startLeft + dx) + 'px';
+        this.panel.style.top = (this._drag.startTop + dy) + 'px';
         this.panel.style.right = 'auto';
         this.panel.style.bottom = 'auto';
       }
       if (this._resize.active) {
-        const dx = this._resize.startX - e.clientX;
-        const dy = this._resize.startY - e.clientY;
-        const newW = Math.max(320, this._resize.startW + dx);
-        const newH = Math.max(200, this._resize.startH + dy);
+        const edge = this._resize.edge;
+        const dx = e.clientX - this._resize.startX;
+        const dy = e.clientY - this._resize.startY;
+        let newW = this._resize.startW;
+        let newH = this._resize.startH;
+        let newLeft = this._resize.startLeft;
+        let newTop = this._resize.startTop;
+
+        // Horizontal
+        if (edge.includes('left')) {
+          newW = Math.max(320, this._resize.startW - dx);
+          newLeft = this._resize.startLeft + (this._resize.startW - newW);
+        } else if (edge.includes('right')) {
+          newW = Math.max(320, this._resize.startW + dx);
+        }
+
+        // Vertical
+        if (edge.includes('top')) {
+          newH = Math.max(200, this._resize.startH - dy);
+          newTop = this._resize.startTop + (this._resize.startH - newH);
+        } else if (edge.includes('bottom')) {
+          newH = Math.max(200, this._resize.startH + dy);
+        }
+
         this.panel.style.width = newW + 'px';
         this.panel.style.maxHeight = newH + 'px';
-        // Also move the panel position to account for the size change from top-left
-        this.panel.style.left = (this._resize.startLeft - dx) + 'px';
-        this.panel.style.top = (this._resize.startTop - dy) + 'px';
+        this.panel.style.left = newLeft + 'px';
+        this.panel.style.top = newTop + 'px';
         this.panel.style.right = 'auto';
         this.panel.style.bottom = 'auto';
       }
     };
 
     const onMouseUp = () => {
+      const wasDragging = this._drag.active;
+      const wasResizing = this._resize.active;
       this._drag.active = false;
       this._resize.active = false;
+      this._resize.edge = null;
+      if (wasDragging || wasResizing) this._saveState();
     };
 
     document.addEventListener('mousemove', onMouseMove);
