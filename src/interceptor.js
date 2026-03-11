@@ -441,9 +441,9 @@
     } catch { /* never interfere */ }
   });
 
-  // ─── Listen for replay requests ────────────────────────────────
+  // ─── Listen for in-place replay requests ─────────────────────────
 
-  window.addEventListener('__spotlight_replay__', (event) => {
+  window.addEventListener('__spotlight_replay_inplace__', async (event) => {
     try {
       const data = event.detail;
       if (!data || !data.url) return;
@@ -459,8 +459,45 @@
         }
       }
 
-      // Use patched fetch so replay gets captured
-      window.fetch(data.url, options).catch(() => {});
+      const startTime = performance.now();
+      let result;
+
+      try {
+        // Use originalFetch to bypass interception (no duplicate entry)
+        const response = await originalFetch(data.url, options);
+        const duration = Math.round(performance.now() - startTime);
+
+        let responseBody = null;
+        const contentType = response.headers.get('content-type') || '';
+        const isBinary = /^(image|audio|video|font)\//i.test(contentType) || /octet-stream/i.test(contentType);
+        if (!isBinary) {
+          try { responseBody = await response.clone().text(); } catch {}
+        } else {
+          responseBody = '[Binary response — ' + contentType + ']';
+        }
+
+        result = {
+          status: response.status,
+          statusText: response.statusText,
+          responseHeaders: safeHeaders(response.headers),
+          responseBody: truncateBody(responseBody),
+          duration,
+          error: null
+        };
+      } catch (err) {
+        result = {
+          status: 0,
+          statusText: 'Failed',
+          responseHeaders: {},
+          responseBody: null,
+          duration: Math.round(performance.now() - startTime),
+          error: err.message || 'Network error'
+        };
+      }
+
+      window.dispatchEvent(new CustomEvent('__spotlight_replay_result__', {
+        detail: result
+      }));
     } catch { /* ignore */ }
   });
 })();

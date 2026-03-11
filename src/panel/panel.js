@@ -1059,13 +1059,15 @@ const SpotlightPanel = {
       replayBtn.textContent = 'Replay';
       replayBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._replayRequest(req);
-        replayBtn.textContent = 'Replayed!';
+        replayBtn.textContent = 'Replaying...';
         replayBtn.classList.add('copied');
-        setTimeout(() => {
-          replayBtn.textContent = 'Replay';
-          replayBtn.classList.remove('copied');
-        }, 1500);
+        this._replayRequest(req).then(() => {
+          replayBtn.textContent = 'Replayed!';
+          setTimeout(() => {
+            replayBtn.textContent = 'Replay';
+            replayBtn.classList.remove('copied');
+          }, 1500);
+        });
       });
       container.appendChild(replayBtn);
     }
@@ -1190,21 +1192,76 @@ const SpotlightPanel = {
     return parts.join(' ');
   },
 
-  _replayRequest(req) {
+  async _replayRequest(req) {
+    // Replay using __spotlight_replay_inplace__ which calls originalFetch
+    // (bypasses interception so no duplicate entry is created)
     try {
-      window.dispatchEvent(new CustomEvent('__spotlight_replay__', {
-        detail: JSON.parse(JSON.stringify({
-          url: req.url,
-          method: req.method,
-          headers: req.requestHeaders || {},
-          body: req.requestBody
-        }))
+      const fullUrl = (() => {
+        try { return new URL(req.url, window.location.origin).href; } catch { return req.url; }
+      })();
+
+      const options = {
+        method: req.method || 'GET',
+        headers: req.requestHeaders || {}
+      };
+
+      if (req.requestBody && req.requestBody !== '[FormData]' && req.requestBody !== '[Binary data]') {
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(options.method)) {
+          options.body = req.requestBody;
+        }
+      }
+
+      // Dispatch to interceptor's originalFetch via a special event
+      const resultPromise = new Promise((resolve) => {
+        const handler = (e) => {
+          window.removeEventListener('__spotlight_replay_result__', handler);
+          resolve(e.detail);
+        };
+        window.addEventListener('__spotlight_replay_result__', handler);
+        // Timeout fallback
+        setTimeout(() => {
+          window.removeEventListener('__spotlight_replay_result__', handler);
+          resolve(null);
+        }, 30000);
+      });
+
+      window.dispatchEvent(new CustomEvent('__spotlight_replay_inplace__', {
+        detail: JSON.parse(JSON.stringify({ url: fullUrl, method: options.method, headers: options.headers, body: options.body || null }))
       }));
+
+      const result = await resultPromise;
+      if (!result) return;
+
+      // Update the existing request data in-place
+      const idx = this.requests.findIndex(r => r.id === req.id);
+      if (idx !== -1) {
+        this.requests[idx] = {
+          ...this.requests[idx],
+          status: result.status,
+          statusText: result.statusText,
+          responseHeaders: result.responseHeaders || {},
+          responseBody: result.responseBody,
+          duration: result.duration,
+          pending: false,
+          error: result.error || null
+        };
+
+        // Re-render this row in-place
+        const existingRow = this.requestList.querySelector(`[data-id="${req.id}"]`);
+        if (existingRow) {
+          existingRow.replaceWith(this._buildRow(this.requests[idx]));
+        }
+      }
     } catch { /* ignore */ }
   },
 
   _scrollToBottom() {
-    this.requestList.scrollTop = this.requestList.scrollHeight;
+    // Only auto-scroll if user is already near the bottom (within 80px)
+    const el = this.requestList;
+    const isNearBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 80;
+    if (isNearBottom) {
+      el.scrollTop = el.scrollHeight;
+    }
   },
 
   _escapeHtml(str) {
