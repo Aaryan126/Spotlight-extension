@@ -1777,7 +1777,11 @@ const SpotlightPanel = {
           setTimeout(() => {
             replayBtn.textContent = 'Replay';
             replayBtn.classList.remove('copied');
+            const diffBody = this.panel.querySelector('.diff-body');
+            const scrollTop = diffBody ? diffBody.scrollTop : 0;
             this._showDiff();
+            const newDiffBody = this.panel.querySelector('.diff-body');
+            if (newDiffBody) newDiffBody.scrollTop = scrollTop;
           }, 800);
         });
       });
