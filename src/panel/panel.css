@@ -285,7 +285,7 @@
 /* ─── Request Row ──────────────────────────────────── */
 
 .request-row {
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid #e0e0e0;
   transition: background 0.1s;
 }
 
@@ -513,7 +513,7 @@
 }
 
 .headers-table tr {
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid #e0e0e0;
 }
 
 .headers-table td {
@@ -662,7 +662,7 @@
 /* ─── Console View ────────────────────────────────── */
 
 .console-row {
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid #e0e0e0;
   transition: background 0.1s;
 }
 
@@ -920,7 +920,7 @@
 
 /* Request rows */
 .spotlight-panel.dark .request-row {
-  border-bottom-color: #2d2d2d;
+  border-bottom-color: #444;
 }
 
 .spotlight-panel.dark .request-summary:hover {
@@ -1024,7 +1024,7 @@
 
 /* Headers table */
 .spotlight-panel.dark .headers-table tr {
-  border-bottom-color: #2d2d2d;
+  border-bottom-color: #444;
 }
 
 .spotlight-panel.dark .headers-table .header-name {
@@ -1067,7 +1067,7 @@
 
 /* Console rows */
 .spotlight-panel.dark .console-row {
-  border-bottom-color: #2d2d2d;
+  border-bottom-color: #444;
 }
 
 .spotlight-panel.dark .console-row.console-exception {
