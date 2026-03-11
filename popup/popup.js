@@ -1,9 +1,36 @@
 document.addEventListener('DOMContentLoaded', () => {
   const toggleBtn = document.getElementById('toggle-btn');
+  const themeBtn = document.getElementById('theme-btn');
   const maxRequestsSlider = document.getElementById('max-requests');
   const maxRequestsValue = document.getElementById('max-requests-value');
   const bodyLimitSlider = document.getElementById('body-limit');
   const bodyLimitValue = document.getElementById('body-limit-value');
+
+  // Load theme setting
+  chrome.storage.local.get(['spotlightDarkMode'], (data) => {
+    const isDark = data.spotlightDarkMode === true;
+    document.body.classList.toggle('dark', isDark);
+    themeBtn.textContent = isDark ? 'ON' : 'OFF';
+    themeBtn.classList.toggle('active', isDark);
+  });
+
+  // Toggle dark mode
+  themeBtn.addEventListener('click', () => {
+    const isDark = !document.body.classList.contains('dark');
+    document.body.classList.toggle('dark', isDark);
+    themeBtn.textContent = isDark ? 'ON' : 'OFF';
+    themeBtn.classList.toggle('active', isDark);
+    chrome.storage.local.set({ spotlightDarkMode: isDark });
+    // Notify all tabs
+    chrome.tabs.query({}, (tabs) => {
+      tabs.forEach(tab => {
+        chrome.tabs.sendMessage(tab.id, {
+          type: 'spotlight:set_theme',
+          dark: isDark
+        }).catch(() => {});
+      });
+    });
+  });
 
   // Load current settings
   chrome.storage.local.get(['maxRequests', 'bodyLimitKB'], (data) => {

@@ -63,10 +63,13 @@
           }
         });
 
-        // ─── 4. Listen for messages from background ──────────────
+        // ─── 4. Listen for messages from background/popup ─────────
         chrome.runtime?.onMessage?.addListener((message) => {
           if (message.type === 'spotlight:set_visibility') {
             SpotlightPanel.setVisibility(message.visible);
+          }
+          if (message.type === 'spotlight:set_theme') {
+            SpotlightPanel.setTheme(message.dark);
           }
         });
 

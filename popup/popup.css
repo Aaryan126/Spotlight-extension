@@ -130,3 +130,64 @@ body {
   border-radius: 4px;
   border: 1px solid #e0e0e0;
 }
+
+/* ─── Dark Mode ───────────────────────────────────── */
+
+body.dark {
+  background: #1e1e1e;
+  color: #e0e0e0;
+}
+
+body.dark .popup-header {
+  border-bottom-color: #3a3a3a;
+}
+
+body.dark .popup-title {
+  color: #e0e0e0;
+}
+
+body.dark .toggle-label {
+  color: #aaa;
+}
+
+body.dark .toggle-btn {
+  background: #2d2d2d;
+  border-color: #3a3a3a;
+  color: #666;
+}
+
+body.dark .toggle-btn.active {
+  background: #e0e0e0;
+  border-color: #e0e0e0;
+  color: #1e1e1e;
+}
+
+body.dark .setting-label {
+  color: #666;
+}
+
+body.dark .slider-row input[type="range"] {
+  background: #3a3a3a;
+}
+
+body.dark .slider-row input[type="range"]::-webkit-slider-thumb {
+  background: #e0e0e0;
+}
+
+body.dark .slider-value {
+  color: #aaa;
+}
+
+body.dark .popup-footer {
+  border-top-color: #3a3a3a;
+}
+
+body.dark .version {
+  color: #666;
+}
+
+body.dark .shortcut {
+  color: #aaa;
+  background: #2d2d2d;
+  border-color: #3a3a3a;
+}

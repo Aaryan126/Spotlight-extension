@@ -38,6 +38,7 @@ const SpotlightPanel = {
     this._buildPanel();
     this._bindEvents();
     this._restoreState();
+    this._restoreTheme();
   },
 
   // ─── Persistence ──────────────────────────────────────────────
@@ -1115,6 +1116,33 @@ const SpotlightPanel = {
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  },
+
+  /**
+   * Set dark or light theme.
+   */
+  setTheme(dark) {
+    this.panel.classList.toggle('dark', dark);
+    this.fab.classList.toggle('dark', dark);
+  },
+
+  _restoreTheme() {
+    try {
+      chrome.storage?.local?.get(['spotlightDarkMode'], (data) => {
+        if (data?.spotlightDarkMode === true) {
+          this.setTheme(true);
+        }
+      });
+    } catch { /* ignore */ }
+
+    // Listen for storage changes so theme updates live
+    try {
+      chrome.storage?.onChanged?.addListener((changes, area) => {
+        if (area === 'local' && changes.spotlightDarkMode) {
+          this.setTheme(changes.spotlightDarkMode.newValue === true);
+        }
+      });
+    } catch { /* ignore */ }
   },
 
   /**
