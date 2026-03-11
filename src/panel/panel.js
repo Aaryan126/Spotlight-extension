@@ -15,6 +15,10 @@ const SpotlightPanel = {
   activeTab: {},    // Map of request ID -> active detail tab
   starred: new Set(),       // Set of starred request IDs (in-session)
   starredKeys: new Set(),   // Set of starred "METHOD|url" keys (for persistence across reload)
+  consoleEntries: [],    // All captured console entries
+  maxConsoleEntries: 500,
+  expandedConsole: new Set(), // Set of expanded console entry IDs
+  activeView: 'network', // 'network' | 'console'
   isPaused: false,
   isVisible: true,
   isCollapsed: false,
@@ -146,7 +150,6 @@ const SpotlightPanel = {
     const titlebar = document.createElement('div');
     titlebar.className = 'spotlight-titlebar';
     titlebar.innerHTML = `
-      <div class="spotlight-logo">S</div>
       <div class="spotlight-title">
         Spotlight
         <span class="request-count"></span>
@@ -170,7 +173,19 @@ const SpotlightPanel = {
     this.panel.appendChild(titlebar);
     this._titlebar = titlebar;
 
-    // Filter bar
+    // View toggle (Network / Console)
+    const viewTabs = document.createElement('div');
+    viewTabs.className = 'spotlight-view-tabs';
+    viewTabs.innerHTML = `
+      <button class="view-tab active" data-view="network">Network</button>
+      <button class="view-tab" data-view="console">Console</button>
+    `;
+    this.panel.appendChild(viewTabs);
+    this._viewTabs = viewTabs;
+    this._viewTabNetwork = viewTabs.querySelector('[data-view="network"]');
+    this._viewTabConsole = viewTabs.querySelector('[data-view="console"]');
+
+    // Network filter bar
     const filters = document.createElement('div');
     filters.className = 'spotlight-filters';
     filters.innerHTML = `
@@ -195,6 +210,29 @@ const SpotlightPanel = {
       <span class="filter-count"></span>
     `;
     this.panel.appendChild(filters);
+    this._networkFilters = filters;
+
+    // Console filter bar (hidden by default)
+    const consoleFilters = document.createElement('div');
+    consoleFilters.className = 'spotlight-filters';
+    consoleFilters.style.display = 'none';
+    consoleFilters.innerHTML = `
+      <select class="filter-console-level" title="Filter by level">
+        <option value="ALL">All</option>
+        <option value="log">LOG</option>
+        <option value="info">INFO</option>
+        <option value="warn">WARN</option>
+        <option value="error">ERROR</option>
+        <option value="exception">EXCEPTION</option>
+      </select>
+      <input type="text" class="filter-console-search" placeholder="Filter messages..." />
+      <span class="filter-count console-filter-count"></span>
+    `;
+    this.panel.appendChild(consoleFilters);
+    this._consoleFilters = consoleFilters;
+    this._consoleLevelFilter = consoleFilters.querySelector('.filter-console-level');
+    this._consoleSearchFilter = consoleFilters.querySelector('.filter-console-search');
+    this._consoleFilterCountEl = consoleFilters.querySelector('.console-filter-count');
 
     // Request list
     this.requestList = document.createElement('div');
@@ -222,7 +260,25 @@ const SpotlightPanel = {
   },
 
   _bindEvents() {
-    // Filter changes
+    // View tab switching
+    this._viewTabs.addEventListener('click', (e) => {
+      const tab = e.target.closest('.view-tab');
+      if (!tab) return;
+      const view = tab.dataset.view;
+      if (view === this.activeView) return;
+
+      this.activeView = view;
+      this._viewTabNetwork.classList.toggle('active', view === 'network');
+      this._viewTabConsole.classList.toggle('active', view === 'console');
+
+      this._networkFilters.style.display = view === 'network' ? '' : 'none';
+      this._consoleFilters.style.display = view === 'console' ? '' : 'none';
+
+      this.renderList();
+      this._updateCount();
+    });
+
+    // Network filter changes
     this._methodFilter.addEventListener('change', () => {
       SpotlightFilters.set('method', this._methodFilter.value);
       this.renderList();
@@ -238,6 +294,19 @@ const SpotlightPanel = {
       clearTimeout(searchTimeout);
       searchTimeout = setTimeout(() => {
         SpotlightFilters.set('search', this._searchFilter.value);
+        this.renderList();
+      }, 150);
+    });
+
+    // Console filter changes
+    this._consoleLevelFilter.addEventListener('change', () => {
+      this.renderList();
+    });
+
+    let consoleSearchTimeout;
+    this._consoleSearchFilter.addEventListener('input', () => {
+      clearTimeout(consoleSearchTimeout);
+      consoleSearchTimeout = setTimeout(() => {
         this.renderList();
       }, 150);
     });
@@ -263,12 +332,17 @@ const SpotlightPanel = {
       this._saveState();
     });
 
-    // Clear
+    // Clear (clears active view only)
     this._btnClear.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.requests = [];
-      this.expanded.clear();
-      this.activeTab = {};
+      if (this.activeView === 'console') {
+        this.consoleEntries = [];
+        this.expandedConsole.clear();
+      } else {
+        this.requests = [];
+        this.expanded.clear();
+        this.activeTab = {};
+      }
       this.renderList();
       this._updateCount();
     });
@@ -417,37 +491,78 @@ const SpotlightPanel = {
     this._updateFabBadge();
   },
 
-  _updateCount() {
-    const total = this.requests.length;
-    const filtered = SpotlightFilters.apply(this.requests).length;
-    this._countEl.textContent = `(${total})`;
+  /**
+   * Add a console entry.
+   */
+  addConsoleEntry(data) {
+    if (this.isPaused) return;
 
-    if (filtered !== total) {
-      this._filterCountEl.textContent = `${filtered}/${total}`;
+    this.consoleEntries.push(data);
+
+    while (this.consoleEntries.length > this.maxConsoleEntries) {
+      const removed = this.consoleEntries.shift();
+      this.expandedConsole.delete(removed.id);
+    }
+
+    if (this.activeView === 'console') {
+      this.renderList();
+    }
+    this._updateCount();
+    this._updateFabBadge();
+  },
+
+  _updateCount() {
+    if (this.activeView === 'console') {
+      const total = this.consoleEntries.length;
+      const filtered = this._filterConsoleEntries().length;
+      this._countEl.textContent = `(${total})`;
+
+      if (filtered !== total) {
+        this._consoleFilterCountEl.textContent = `${filtered}/${total}`;
+      } else {
+        this._consoleFilterCountEl.textContent = '';
+      }
     } else {
-      this._filterCountEl.textContent = '';
+      const total = this.requests.length;
+      const filtered = SpotlightFilters.apply(this.requests).length;
+      this._countEl.textContent = `(${total})`;
+
+      if (filtered !== total) {
+        this._filterCountEl.textContent = `${filtered}/${total}`;
+      } else {
+        this._filterCountEl.textContent = '';
+      }
     }
 
     // Notify background
     try {
-      chrome.runtime?.sendMessage({ type: 'spotlight:request_count', count: total });
+      const count = this.requests.length + this.consoleEntries.length;
+      chrome.runtime?.sendMessage({ type: 'spotlight:request_count', count });
     } catch { /* ignore */ }
   },
 
   _updateFabBadge() {
     const badge = this.fab.querySelector('.fab-badge');
     if (!badge) return;
-    const count = this.requests.length;
+    const count = this.requests.length + this.consoleEntries.length;
     badge.textContent = count > 99 ? '99+' : String(count);
     badge.style.display = count > 0 ? '' : 'none';
   },
 
   /**
-   * Render the filtered request list.
+   * Render the active view's list.
    */
   renderList() {
-    const filtered = SpotlightFilters.apply(this.requests);
+    if (this.activeView === 'console') {
+      this._renderConsoleList();
+    } else {
+      this._renderNetworkList();
+    }
     this._updateCount();
+  },
+
+  _renderNetworkList() {
+    const filtered = SpotlightFilters.apply(this.requests);
 
     if (filtered.length === 0) {
       const msg = this.requests.length === 0
@@ -457,7 +572,6 @@ const SpotlightPanel = {
       return;
     }
 
-    // Build list — most recent at top
     const fragment = document.createDocumentFragment();
     for (let i = filtered.length - 1; i >= 0; i--) {
       fragment.appendChild(this._buildRow(filtered[i]));
@@ -465,6 +579,174 @@ const SpotlightPanel = {
 
     this.requestList.innerHTML = '';
     this.requestList.appendChild(fragment);
+  },
+
+  _renderConsoleList() {
+    const filtered = this._filterConsoleEntries();
+
+    if (filtered.length === 0) {
+      const msg = this.consoleEntries.length === 0
+        ? '<div class="empty-icon">\u{1F4DD}</div>Waiting for console output...'
+        : '<div class="empty-icon">\u{1F50E}</div>No entries match filters';
+      this.requestList.innerHTML = `<div class="spotlight-empty">${msg}</div>`;
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    for (let i = filtered.length - 1; i >= 0; i--) {
+      fragment.appendChild(this._buildConsoleRow(filtered[i]));
+    }
+
+    this.requestList.innerHTML = '';
+    this.requestList.appendChild(fragment);
+  },
+
+  _filterConsoleEntries() {
+    const levelFilter = this._consoleLevelFilter.value;
+    const searchFilter = this._consoleSearchFilter.value.toLowerCase();
+
+    return this.consoleEntries.filter(entry => {
+      if (levelFilter !== 'ALL' && entry.level !== levelFilter) return false;
+      if (searchFilter) {
+        const haystack = [
+          entry.message,
+          entry.stack,
+          entry.source?.file
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (!haystack.includes(searchFilter)) return false;
+      }
+      return true;
+    });
+  },
+
+  _buildConsoleRow(entry) {
+    const isExpanded = this.expandedConsole.has(entry.id);
+    const row = document.createElement('div');
+    row.className = 'console-row' + (isExpanded ? ' expanded' : '') +
+      (entry.level === 'exception' ? ' console-exception' : '');
+    row.dataset.id = entry.id;
+
+    const summary = document.createElement('div');
+    summary.className = 'console-summary';
+
+    // Level badge
+    const levelBadge = document.createElement('span');
+    levelBadge.className = 'console-level-badge level-' + entry.level;
+    const levelLabels = { log: 'LOG', info: 'INFO', warn: 'WARN', error: 'ERR', exception: 'EXC' };
+    levelBadge.textContent = levelLabels[entry.level] || entry.level.toUpperCase();
+
+    // Message preview
+    const messageEl = document.createElement('span');
+    messageEl.className = 'console-message';
+    messageEl.textContent = entry.message;
+    messageEl.title = entry.message;
+
+    // Timestamp
+    const timeEl = document.createElement('span');
+    timeEl.className = 'console-timestamp';
+    timeEl.textContent = this._formatTimestamp(entry.timestamp);
+
+    summary.appendChild(levelBadge);
+    summary.appendChild(messageEl);
+
+    // Source file (for exceptions)
+    if (entry.source?.file) {
+      const sourceEl = document.createElement('span');
+      sourceEl.className = 'console-source';
+      const filename = entry.source.file.split('/').pop();
+      sourceEl.textContent = filename + ':' + (entry.source.line || '?');
+      sourceEl.title = entry.source.file + ':' + entry.source.line + ':' + entry.source.column;
+      summary.appendChild(sourceEl);
+    }
+
+    summary.appendChild(timeEl);
+
+    summary.addEventListener('click', () => {
+      if (this.expandedConsole.has(entry.id)) {
+        this.expandedConsole.delete(entry.id);
+      } else {
+        this.expandedConsole.add(entry.id);
+      }
+      this.renderList();
+    });
+
+    row.appendChild(summary);
+
+    if (isExpanded) {
+      row.appendChild(this._buildConsoleDetail(entry));
+    }
+
+    return row;
+  },
+
+  _buildConsoleDetail(entry) {
+    const detail = document.createElement('div');
+    detail.className = 'console-detail';
+
+    // Render each argument
+    entry.args.forEach((arg) => {
+      const argContainer = document.createElement('div');
+      argContainer.className = 'console-arg';
+
+      if (arg.type === 'object') {
+        argContainer.appendChild(SpotlightJSON.render(arg.value));
+      } else if (arg.type === 'error') {
+        const errorEl = document.createElement('div');
+        errorEl.className = 'console-error-message';
+        errorEl.textContent = arg.value;
+        argContainer.appendChild(errorEl);
+        if (arg.stack) {
+          const stackEl = document.createElement('pre');
+          stackEl.className = 'console-stack';
+          stackEl.textContent = arg.stack;
+          argContainer.appendChild(stackEl);
+        }
+      } else {
+        const textEl = document.createElement('span');
+        textEl.className = 'plain-text';
+        textEl.textContent = arg.value;
+        argContainer.appendChild(textEl);
+      }
+
+      detail.appendChild(argContainer);
+    });
+
+    // Stack trace (for exceptions without inline stack)
+    if (entry.stack && !entry.args.some(a => a.stack)) {
+      const stackSection = document.createElement('div');
+      stackSection.className = 'console-stack-section';
+      const stackTitle = document.createElement('div');
+      stackTitle.className = 'detail-section-title';
+      stackTitle.textContent = 'STACK TRACE';
+      stackSection.appendChild(stackTitle);
+      const stackPre = document.createElement('pre');
+      stackPre.className = 'console-stack';
+      stackPre.textContent = entry.stack;
+      stackSection.appendChild(stackPre);
+      detail.appendChild(stackSection);
+    }
+
+    // Source location (for exceptions)
+    if (entry.source) {
+      const sourceSection = document.createElement('div');
+      sourceSection.className = 'console-source-section';
+      const sourceTitle = document.createElement('div');
+      sourceTitle.className = 'detail-section-title';
+      sourceTitle.textContent = 'SOURCE';
+      sourceSection.appendChild(sourceTitle);
+      const sourceText = document.createElement('div');
+      sourceText.className = 'plain-text';
+      sourceText.textContent = `${entry.source.file || 'unknown'}:${entry.source.line || '?'}:${entry.source.column || '?'}`;
+      sourceSection.appendChild(sourceText);
+      detail.appendChild(sourceSection);
+    }
+
+    return detail;
+  },
+
+  _formatTimestamp(perfTimestamp) {
+    const wallTime = new Date(performance.timeOrigin + perfTimestamp);
+    return wallTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   },
 
   _buildRow(req) {
@@ -640,8 +922,61 @@ const SpotlightPanel = {
   _buildBodyView(body, req, type) {
     const container = document.createElement('div');
 
-    // Copy button
-    if (body) {
+    // Response tab: Copy + cURL + Replay buttons
+    if (type === 'response') {
+      if (body) {
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'btn-copy';
+        copyBtn.textContent = 'Copy';
+        copyBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          navigator.clipboard.writeText(body).then(() => {
+            copyBtn.textContent = 'Copied!';
+            copyBtn.classList.add('copied');
+            setTimeout(() => {
+              copyBtn.textContent = 'Copy';
+              copyBtn.classList.remove('copied');
+            }, 1500);
+          }).catch(() => {});
+        });
+        container.appendChild(copyBtn);
+      }
+
+      const curlBtn = document.createElement('button');
+      curlBtn.className = 'btn-copy';
+      curlBtn.textContent = 'cURL';
+      curlBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const curl = this._buildCurl(req);
+        navigator.clipboard.writeText(curl).then(() => {
+          curlBtn.textContent = 'Copied!';
+          curlBtn.classList.add('copied');
+          setTimeout(() => {
+            curlBtn.textContent = 'cURL';
+            curlBtn.classList.remove('copied');
+          }, 1500);
+        }).catch(() => {});
+      });
+      container.appendChild(curlBtn);
+
+      const replayBtn = document.createElement('button');
+      replayBtn.className = 'btn-copy';
+      replayBtn.textContent = 'Replay';
+      replayBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._replayRequest(req);
+        replayBtn.textContent = 'Replayed!';
+        replayBtn.classList.add('copied');
+        setTimeout(() => {
+          replayBtn.textContent = 'Replay';
+          replayBtn.classList.remove('copied');
+        }, 1500);
+      });
+      container.appendChild(replayBtn);
+    }
+
+    // Request tab: just Copy if there's a body
+    if (type === 'request' && body) {
       const copyBtn = document.createElement('button');
       copyBtn.className = 'btn-copy';
       copyBtn.textContent = 'Copy';
@@ -657,27 +992,6 @@ const SpotlightPanel = {
         }).catch(() => {});
       });
       container.appendChild(copyBtn);
-
-      // Copy as cURL (for request tab)
-      if (type === 'request') {
-        const curlBtn = document.createElement('button');
-        curlBtn.className = 'btn-copy';
-        curlBtn.textContent = 'cURL';
-        curlBtn.style.marginRight = '4px';
-        curlBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const curl = this._buildCurl(req);
-          navigator.clipboard.writeText(curl).then(() => {
-            curlBtn.textContent = 'Copied!';
-            curlBtn.classList.add('copied');
-            setTimeout(() => {
-              curlBtn.textContent = 'cURL';
-              curlBtn.classList.remove('copied');
-            }, 1500);
-          }).catch(() => {});
-        });
-        container.appendChild(curlBtn);
-      }
     }
 
     container.appendChild(SpotlightJSON.render(body));
@@ -745,18 +1059,53 @@ const SpotlightPanel = {
   },
 
   _buildCurl(req) {
-    let curl = `curl '${req.url}'`;
+    // Escape for Windows cmd: wrap in double quotes, escape inner double quotes with \"
+    const esc = (s) => '"' + s.replace(/"/g, '\\"') + '"';
+
+    // Resolve relative URLs to absolute
+    let fullUrl = req.url;
+    try {
+      fullUrl = new URL(req.url, window.location.origin).href;
+    } catch { /* use as-is if URL parsing fails */ }
+
+    let parts = ['curl'];
+    parts.push(esc(fullUrl));
+
     if (req.method !== 'GET') {
-      curl += ` -X ${req.method}`;
+      parts.push('-X ' + req.method);
     }
+
     const headers = req.requestHeaders || {};
-    Object.keys(headers).forEach(k => {
-      curl += ` -H '${k}: ${headers[k]}'`;
+    const headerKeys = Object.keys(headers);
+    headerKeys.forEach(k => {
+      parts.push('-H ' + esc(k + ': ' + headers[k]));
     });
+
     if (req.requestBody && req.requestBody !== '[FormData]' && req.requestBody !== '[Binary data]') {
-      curl += ` --data-raw '${req.requestBody.replace(/'/g, "'\\''")}'`;
+      const hasContentType = headerKeys.some(k => k.toLowerCase() === 'content-type');
+      if (!hasContentType) {
+        try {
+          JSON.parse(req.requestBody);
+          parts.push('-H ' + esc('Content-Type: application/json'));
+        } catch { /* not JSON, skip */ }
+      }
+      parts.push('-d ' + esc(req.requestBody));
     }
-    return curl;
+
+    return parts.join(' ');
+  },
+
+  _replayRequest(req) {
+    try {
+      window.dispatchEvent(new CustomEvent('__spotlight_replay__', {
+        detail: JSON.parse(JSON.stringify({
+          url: req.url,
+          method: req.method,
+          headers: req.requestHeaders || {},
+          body: req.requestBody
+        }))
+      }));
+    } catch { /* ignore */ }
   },
 
   _escapeHtml(str) {

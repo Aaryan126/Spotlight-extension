@@ -56,6 +56,13 @@
           }
         });
 
+        // ─── 3b. Listen for intercepted console entries ────────
+        window.addEventListener('__spotlight_console__', (e) => {
+          if (e.detail) {
+            SpotlightPanel.addConsoleEntry(e.detail);
+          }
+        });
+
         // ─── 4. Listen for messages from background ──────────────
         chrome.runtime?.onMessage?.addListener((message) => {
           if (message.type === 'spotlight:set_visibility') {

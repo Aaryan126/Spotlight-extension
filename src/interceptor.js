@@ -1,6 +1,7 @@
 /**
  * Spotlight Interceptor — injected into page MAIN world.
- * Monkey-patches fetch() and XMLHttpRequest to capture all API calls.
+ * Monkey-patches fetch(), XMLHttpRequest, and console methods to capture
+ * all API calls and console output.
  * Communicates captured data back to content script via CustomEvents.
  */
 (function () {
@@ -51,6 +52,52 @@
         detail: JSON.parse(JSON.stringify(data)) // deep clone to avoid reference issues
       }));
     } catch { /* ignore dispatch errors */ }
+  }
+
+  // ─── Console helpers ─────────────────────────────────────────────
+
+  let consoleCounter = 0;
+
+  function generateConsoleId() {
+    return 'cl_' + (++consoleCounter) + '_' + Date.now();
+  }
+
+  function dispatchConsole(data) {
+    try {
+      window.dispatchEvent(new CustomEvent('__spotlight_console__', {
+        detail: JSON.parse(JSON.stringify(data))
+      }));
+    } catch { /* ignore dispatch errors */ }
+  }
+
+  function serializeArg(arg) {
+    if (arg === null) return { type: 'null', value: 'null' };
+    if (arg === undefined) return { type: 'undefined', value: 'undefined' };
+    if (typeof arg === 'string') return { type: 'string', value: arg };
+    if (typeof arg === 'number' || typeof arg === 'boolean') return { type: typeof arg, value: String(arg) };
+    if (arg instanceof Error) {
+      return { type: 'error', value: arg.message, stack: arg.stack || '' };
+    }
+    try {
+      const json = JSON.stringify(arg, null, 2);
+      if (json !== undefined && json.length <= MAX_BODY_SIZE) {
+        return { type: 'object', value: json };
+      }
+      return { type: 'object', value: json ? json.substring(0, MAX_BODY_SIZE) + '\n--- Truncated ---' : '[Unserializable]' };
+    } catch {
+      try {
+        return { type: 'object', value: String(arg) };
+      } catch {
+        return { type: 'object', value: '[Unserializable]' };
+      }
+    }
+  }
+
+  function buildMessagePreview(args) {
+    return args.map(a => {
+      if (typeof a === 'string') return a;
+      try { return String(a); } catch { return '[Object]'; }
+    }).join(' ').substring(0, 200);
   }
 
   // ─── Patch fetch() ────────────────────────────────────────────────
@@ -310,4 +357,98 @@
   XHRProto.open.toString = () => 'function open() { [native code] }';
   XHRProto.send.toString = () => 'function send() { [native code] }';
   XHRProto.setRequestHeader.toString = () => 'function setRequestHeader() { [native code] }';
+
+  // ─── Patch console methods ──────────────────────────────────────
+
+  const originalConsole = {
+    log: console.log,
+    warn: console.warn,
+    error: console.error,
+    info: console.info
+  };
+
+  ['log', 'warn', 'error', 'info'].forEach(level => {
+    console[level] = function (...args) {
+      // Always call original first
+      originalConsole[level].apply(console, args);
+
+      try {
+        const serializedArgs = args.map(serializeArg);
+        dispatchConsole({
+          id: generateConsoleId(),
+          type: 'console',
+          level: level,
+          args: serializedArgs,
+          message: buildMessagePreview(args),
+          timestamp: performance.now(),
+          stack: null,
+          source: null
+        });
+      } catch { /* never break the app */ }
+    };
+
+    console[level].toString = () => `function ${level}() { [native code] }`;
+    Object.defineProperty(console[level], 'name', { value: level });
+  });
+
+  // ─── Catch uncaught errors ──────────────────────────────────────
+
+  window.addEventListener('error', (event) => {
+    try {
+      dispatchConsole({
+        id: generateConsoleId(),
+        type: 'console',
+        level: 'exception',
+        args: [serializeArg(event.error || event.message)],
+        message: event.message || 'Uncaught error',
+        timestamp: performance.now(),
+        stack: event.error?.stack || null,
+        source: {
+          file: event.filename || null,
+          line: event.lineno || null,
+          column: event.colno || null
+        }
+      });
+    } catch { /* never interfere with error propagation */ }
+  });
+
+  window.addEventListener('unhandledrejection', (event) => {
+    try {
+      const reason = event.reason;
+      const message = reason instanceof Error ? reason.message : String(reason);
+      dispatchConsole({
+        id: generateConsoleId(),
+        type: 'console',
+        level: 'exception',
+        args: [serializeArg(reason)],
+        message: 'Unhandled Promise Rejection: ' + message.substring(0, 200),
+        timestamp: performance.now(),
+        stack: reason instanceof Error ? reason.stack : null,
+        source: null
+      });
+    } catch { /* never interfere */ }
+  });
+
+  // ─── Listen for replay requests ────────────────────────────────
+
+  window.addEventListener('__spotlight_replay__', (event) => {
+    try {
+      const data = event.detail;
+      if (!data || !data.url) return;
+
+      const options = {
+        method: data.method || 'GET',
+        headers: data.headers || {}
+      };
+
+      if (data.body && data.body !== '[FormData]' && data.body !== '[Binary data]') {
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(options.method)) {
+          options.body = data.body;
+        }
+      }
+
+      // Use patched fetch so replay gets captured
+      window.fetch(data.url, options).catch(() => {});
+    } catch { /* ignore */ }
+  });
 })();

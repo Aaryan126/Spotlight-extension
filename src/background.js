@@ -18,7 +18,7 @@ function updateBadge(tabId) {
   const state = getTabState(tabId);
   const text = state.count > 0 ? String(state.count) : '';
   chrome.action.setBadgeText({ text, tabId }).catch(() => {});
-  chrome.action.setBadgeBackgroundColor({ color: '#2d7a4f', tabId }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ color: '#1a1a1a', tabId }).catch(() => {});
 }
 
 // Listen for messages from content scripts
