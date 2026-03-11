@@ -500,4 +500,41 @@
       }));
     } catch { /* ignore */ }
   });
+
+  // ─── Listen for storage read requests ─────────────────────────
+
+  window.addEventListener('__spotlight_read_storage__', () => {
+    try {
+      const readStorage = (store) => {
+        const items = [];
+        for (let i = 0; i < store.length; i++) {
+          const key = store.key(i);
+          items.push({ key, value: store.getItem(key) || '' });
+        }
+        return items.sort((a, b) => a.key.localeCompare(b.key));
+      };
+      window.dispatchEvent(new CustomEvent('__spotlight_storage_data__', {
+        detail: {
+          local: readStorage(localStorage),
+          session: readStorage(sessionStorage)
+        }
+      }));
+    } catch { /* ignore */ }
+  });
+
+  window.addEventListener('__spotlight_delete_storage__', (event) => {
+    try {
+      const { type, key } = event.detail;
+      if (type === 'local') localStorage.removeItem(key);
+      else sessionStorage.removeItem(key);
+    } catch { /* ignore */ }
+  });
+
+  window.addEventListener('__spotlight_set_storage__', (event) => {
+    try {
+      const { type, key, value } = event.detail;
+      if (type === 'local') localStorage.setItem(key, value);
+      else sessionStorage.setItem(key, value);
+    } catch { /* ignore */ }
+  });
 })();

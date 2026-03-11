@@ -63,6 +63,13 @@
           }
         });
 
+        // ─── 3c. Listen for storage data from interceptor ───────
+        window.addEventListener('__spotlight_storage_data__', (e) => {
+          if (e.detail) {
+            SpotlightPanel._handleStorageData(e.detail);
+          }
+        });
+
         // ─── 4. Listen for messages from background/popup ─────────
         chrome.runtime?.onMessage?.addListener((message) => {
           if (message.type === 'spotlight:set_visibility') {

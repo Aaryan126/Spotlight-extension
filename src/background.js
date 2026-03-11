@@ -44,6 +44,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ visible: state.visible });
       return true;
     }
+    case 'spotlight:get_cookies': {
+      const tab = sender.tab;
+      if (tab?.url) {
+        chrome.cookies.getAll({ url: tab.url }, (cookies) => {
+          sendResponse({ cookies: cookies || [] });
+        });
+        return true; // async response
+      }
+      sendResponse({ cookies: [] });
+      return true;
+    }
+    case 'spotlight:delete_cookie': {
+      const { name, url } = message;
+      if (name && url) {
+        chrome.cookies.remove({ name, url }, () => {
+          sendResponse({ success: true });
+        });
+        return true;
+      }
+      sendResponse({ success: false });
+      return true;
+    }
   }
 });
 

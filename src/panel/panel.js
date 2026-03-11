@@ -26,6 +26,13 @@ const SpotlightPanel = {
 
   _badgeCached: null,
 
+  // Storage & Cookies
+  storageData: { local: [], session: [] },
+  activeStorageType: 'local',
+  cookieData: [],
+  // Diff
+  diffSelected: new Set(), // request IDs selected for diff (max 2)
+
   // Drag state
   _drag: { active: false, startX: 0, startY: 0, startLeft: 0, startTop: 0 },
   // Resize state
@@ -168,6 +175,9 @@ const SpotlightPanel = {
         <button class="btn-collapse" title="Minimize">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
+        <button class="btn-export" title="Export data">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </button>
         <button class="btn-clear" title="Clear all">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -182,6 +192,8 @@ const SpotlightPanel = {
     viewTabs.innerHTML = `
       <button class="view-tab active" data-view="network">Network</button>
       <button class="view-tab" data-view="console">Console</button>
+      <button class="view-tab" data-view="storage">Storage</button>
+      <button class="view-tab" data-view="cookies">Cookies</button>
     `;
     this.panel.appendChild(viewTabs);
     this._viewTabs = viewTabs;
@@ -237,6 +249,39 @@ const SpotlightPanel = {
     this._consoleSearchFilter = consoleFilters.querySelector('.filter-console-search');
     this._consoleFilterCountEl = consoleFilters.querySelector('.console-filter-count');
 
+    // Storage filter bar (hidden by default)
+    const storageFilters = document.createElement('div');
+    storageFilters.className = 'spotlight-filters';
+    storageFilters.style.display = 'none';
+    storageFilters.innerHTML = `
+      <select class="filter-storage-type" title="Storage type">
+        <option value="local">localStorage</option>
+        <option value="session">sessionStorage</option>
+      </select>
+      <input type="text" class="filter-storage-search" placeholder="Filter keys..." />
+      <button class="btn-filter-action" title="Refresh">Refresh</button>
+      <button class="btn-filter-action" title="Add item">+ Add</button>
+    `;
+    this.panel.appendChild(storageFilters);
+    this._storageFilters = storageFilters;
+    this._storageTypeFilter = storageFilters.querySelector('.filter-storage-type');
+    this._storageSearchFilter = storageFilters.querySelector('.filter-storage-search');
+    this._storageRefreshBtn = storageFilters.querySelectorAll('.btn-filter-action')[0];
+    this._storageAddBtn = storageFilters.querySelectorAll('.btn-filter-action')[1];
+
+    // Cookies filter bar (hidden by default)
+    const cookieFilters = document.createElement('div');
+    cookieFilters.className = 'spotlight-filters';
+    cookieFilters.style.display = 'none';
+    cookieFilters.innerHTML = `
+      <input type="text" class="filter-cookie-search" placeholder="Filter cookies..." />
+      <button class="btn-filter-action" title="Refresh">Refresh</button>
+    `;
+    this.panel.appendChild(cookieFilters);
+    this._cookieFilters = cookieFilters;
+    this._cookieSearchFilter = cookieFilters.querySelector('.filter-cookie-search');
+    this._cookieRefreshBtn = cookieFilters.querySelector('.btn-filter-action');
+
     // Request list
     this.requestList = document.createElement('div');
     this.requestList.className = 'spotlight-requests';
@@ -259,6 +304,7 @@ const SpotlightPanel = {
     this._searchFilter = filters.querySelector('.filter-search');
     this._btnPin = titlebar.querySelector('.btn-pin');
     this._btnPause = titlebar.querySelector('.btn-pause');
+    this._btnExport = titlebar.querySelector('.btn-export');
     this._btnClear = titlebar.querySelector('.btn-clear');
     this._btnCollapse = titlebar.querySelector('.btn-collapse');
   },
@@ -272,11 +318,17 @@ const SpotlightPanel = {
       if (view === this.activeView) return;
 
       this.activeView = view;
-      this._viewTabNetwork.classList.toggle('active', view === 'network');
-      this._viewTabConsole.classList.toggle('active', view === 'console');
+      this._viewTabs.querySelectorAll('.view-tab').forEach(t => {
+        t.classList.toggle('active', t.dataset.view === view);
+      });
 
       this._networkFilters.style.display = view === 'network' ? '' : 'none';
       this._consoleFilters.style.display = view === 'console' ? '' : 'none';
+      this._storageFilters.style.display = view === 'storage' ? '' : 'none';
+      this._cookieFilters.style.display = view === 'cookies' ? '' : 'none';
+
+      if (view === 'storage') this._refreshStorage();
+      if (view === 'cookies') this._refreshCookies();
 
       this.renderList();
       this._updateCount();
@@ -315,6 +367,46 @@ const SpotlightPanel = {
       }, 150);
     });
 
+    // Storage filter changes
+    this._storageTypeFilter.addEventListener('change', () => {
+      this.activeStorageType = this._storageTypeFilter.value;
+      this.renderList();
+    });
+
+    let storageSearchTimeout;
+    this._storageSearchFilter.addEventListener('input', () => {
+      clearTimeout(storageSearchTimeout);
+      storageSearchTimeout = setTimeout(() => this.renderList(), 150);
+    });
+
+    this._storageRefreshBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._refreshStorage();
+    });
+
+    this._storageAddBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._showStorageAddDialog();
+    });
+
+    // Cookie filter changes
+    let cookieSearchTimeout;
+    this._cookieSearchFilter.addEventListener('input', () => {
+      clearTimeout(cookieSearchTimeout);
+      cookieSearchTimeout = setTimeout(() => this.renderList(), 150);
+    });
+
+    this._cookieRefreshBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._refreshCookies();
+    });
+
+    // Export
+    this._btnExport.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._exportData();
+    });
+
     // Pin/unpin position
     this._btnPin.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -342,10 +434,11 @@ const SpotlightPanel = {
       if (this.activeView === 'console') {
         this.consoleEntries = [];
         this.expandedConsole.clear();
-      } else {
+      } else if (this.activeView === 'network') {
         this.requests = [];
         this.expanded.clear();
         this.activeTab = {};
+        this.diffSelected.clear();
       }
       this.renderList();
       this._updateCount();
@@ -594,8 +687,6 @@ const SpotlightPanel = {
     if (this.activeView === 'console') {
       const total = this.consoleEntries.length;
       this._countEl.textContent = `(${total})`;
-
-      // Only compute filtered count if filters are active
       const levelFilter = this._consoleLevelFilter.value;
       const searchFilter = this._consoleSearchFilter.value;
       if (levelFilter !== 'ALL' || searchFilter) {
@@ -604,10 +695,14 @@ const SpotlightPanel = {
       } else {
         this._consoleFilterCountEl.textContent = '';
       }
+    } else if (this.activeView === 'storage') {
+      const items = this.storageData[this.activeStorageType] || [];
+      this._countEl.textContent = `(${items.length})`;
+    } else if (this.activeView === 'cookies') {
+      this._countEl.textContent = `(${this.cookieData.length})`;
     } else {
       const total = this.requests.length;
       this._countEl.textContent = `(${total})`;
-
       const method = this._methodFilter.value;
       const status = this._statusFilter.value;
       const search = this._searchFilter.value;
@@ -618,8 +713,6 @@ const SpotlightPanel = {
         this._filterCountEl.textContent = '';
       }
     }
-
-    // Throttle background messages — at most once per 500ms
     if (!this._countMsgTimeout) {
       this._countMsgTimeout = setTimeout(() => {
         this._countMsgTimeout = null;
@@ -647,6 +740,10 @@ const SpotlightPanel = {
   renderList() {
     if (this.activeView === 'console') {
       this._renderConsoleList();
+    } else if (this.activeView === 'storage') {
+      this._renderStorageList();
+    } else if (this.activeView === 'cookies') {
+      this._renderCookieList();
     } else {
       this._renderNetworkList();
     }
@@ -918,6 +1015,17 @@ const SpotlightPanel = {
     duration.textContent = req.pending ? '' : (req.duration >= 1000 ? (req.duration / 1000).toFixed(1) + 's' : req.duration + 'ms');
 
     summary.appendChild(starBtn);
+
+    // Diff checkbox
+    const diffCb = document.createElement('span');
+    diffCb.className = 'diff-checkbox' + (this.diffSelected.has(req.id) ? ' checked' : '');
+    diffCb.title = 'Select for comparison';
+    diffCb.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._toggleDiffSelect(req.id);
+    });
+    summary.appendChild(diffCb);
+
     summary.appendChild(method);
     summary.appendChild(urlEl);
     summary.appendChild(status);
@@ -1253,6 +1361,567 @@ const SpotlightPanel = {
         }
       }
     } catch { /* ignore */ }
+  },
+
+  // ─── Storage Methods ────────────────────────────────────────
+
+  _refreshStorage() {
+    window.dispatchEvent(new CustomEvent('__spotlight_read_storage__'));
+  },
+
+  _handleStorageData(data) {
+    this.storageData = data;
+    if (this.activeView === 'storage') {
+      this.renderList();
+    }
+  },
+
+  _renderStorageList() {
+    const items = this.storageData[this.activeStorageType] || [];
+    const search = this._storageSearchFilter.value.toLowerCase();
+    const filtered = search
+      ? items.filter(i => i.key.toLowerCase().includes(search) || i.value.toLowerCase().includes(search))
+      : items;
+
+    if (filtered.length === 0) {
+      this.requestList.innerHTML = `<div class="spotlight-empty">${items.length === 0 ? 'No items in ' + (this.activeStorageType === 'local' ? 'localStorage' : 'sessionStorage') : 'No items match filter'}</div>`;
+      return;
+    }
+
+    const table = document.createElement('div');
+    table.className = 'storage-table';
+
+    // Header
+    const header = document.createElement('div');
+    header.className = 'storage-header-row';
+    header.innerHTML = '<span class="storage-col-key">Key</span><span class="storage-col-value">Value</span><span class="storage-col-size">Size</span><span class="storage-col-actions"></span>';
+    table.appendChild(header);
+
+    filtered.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'storage-row';
+      row.dataset.key = item.key;
+
+      const keyEl = document.createElement('span');
+      keyEl.className = 'storage-col-key';
+      keyEl.textContent = item.key;
+      keyEl.title = item.key;
+
+      const valEl = document.createElement('span');
+      valEl.className = 'storage-col-value';
+      valEl.textContent = item.value.length > 200 ? item.value.substring(0, 200) + '...' : item.value;
+      valEl.title = item.value.length > 500 ? item.value.substring(0, 500) + '...' : item.value;
+
+      const sizeEl = document.createElement('span');
+      sizeEl.className = 'storage-col-size';
+      const bytes = new Blob([item.value]).size;
+      sizeEl.textContent = bytes > 1024 ? (bytes / 1024).toFixed(1) + 'KB' : bytes + 'B';
+
+      const actionsEl = document.createElement('span');
+      actionsEl.className = 'storage-col-actions';
+
+      const editBtn = document.createElement('button');
+      editBtn.className = 'btn-storage-action';
+      editBtn.textContent = 'Edit';
+      editBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._showStorageEditDialog(item.key, item.value);
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn-storage-action btn-storage-delete';
+      delBtn.textContent = 'Del';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.dispatchEvent(new CustomEvent('__spotlight_delete_storage__', {
+          detail: { type: this.activeStorageType, key: item.key }
+        }));
+        setTimeout(() => this._refreshStorage(), 50);
+      });
+
+      actionsEl.appendChild(editBtn);
+      actionsEl.appendChild(delBtn);
+
+      row.appendChild(keyEl);
+      row.appendChild(valEl);
+      row.appendChild(sizeEl);
+      row.appendChild(actionsEl);
+
+      // Click row to expand value
+      row.addEventListener('click', () => {
+        const existing = row.querySelector('.storage-expanded-value');
+        if (existing) { existing.remove(); return; }
+        const expanded = document.createElement('div');
+        expanded.className = 'storage-expanded-value';
+        try {
+          const parsed = JSON.parse(item.value);
+          expanded.appendChild(SpotlightJSON.render(JSON.stringify(parsed, null, 2)));
+        } catch {
+          const pre = document.createElement('pre');
+          pre.className = 'plain-text';
+          pre.textContent = item.value;
+          expanded.appendChild(pre);
+        }
+        row.appendChild(expanded);
+      });
+
+      table.appendChild(row);
+    });
+
+    this.requestList.innerHTML = '';
+    this.requestList.appendChild(table);
+  },
+
+  _showStorageAddDialog() {
+    this._showStorageEditDialog('', '', true);
+  },
+
+  _showStorageEditDialog(key, value, isNew) {
+    // Remove any existing dialog
+    const old = this.requestList.querySelector('.storage-dialog');
+    if (old) old.remove();
+
+    const dialog = document.createElement('div');
+    dialog.className = 'storage-dialog';
+    dialog.innerHTML = `
+      <div class="storage-dialog-title">${isNew ? 'Add Item' : 'Edit Item'}</div>
+      <label class="storage-dialog-label">Key</label>
+      <input type="text" class="storage-dialog-input storage-dialog-key" value="${this._escapeHtml(key)}" ${isNew ? '' : 'readonly'} />
+      <label class="storage-dialog-label">Value</label>
+      <textarea class="storage-dialog-input storage-dialog-value" rows="4">${this._escapeHtml(value)}</textarea>
+      <div class="storage-dialog-buttons">
+        <button class="btn-copy storage-dialog-cancel">Cancel</button>
+        <button class="btn-copy storage-dialog-save">Save</button>
+      </div>
+    `;
+
+    dialog.querySelector('.storage-dialog-cancel').addEventListener('click', () => dialog.remove());
+    dialog.querySelector('.storage-dialog-save').addEventListener('click', () => {
+      const newKey = dialog.querySelector('.storage-dialog-key').value;
+      const newValue = dialog.querySelector('.storage-dialog-value').value;
+      if (!newKey) return;
+      window.dispatchEvent(new CustomEvent('__spotlight_set_storage__', {
+        detail: { type: this.activeStorageType, key: newKey, value: newValue }
+      }));
+      dialog.remove();
+      setTimeout(() => this._refreshStorage(), 50);
+    });
+
+    this.requestList.insertBefore(dialog, this.requestList.firstChild);
+    dialog.querySelector(isNew ? '.storage-dialog-key' : '.storage-dialog-value').focus();
+  },
+
+  // ─── Cookies Methods ────────────────────────────────────────
+
+  _refreshCookies() {
+    try {
+      chrome.runtime?.sendMessage({ type: 'spotlight:get_cookies' }, (response) => {
+        if (response && response.cookies) {
+          this.cookieData = response.cookies;
+          if (this.activeView === 'cookies') this.renderList();
+        }
+      });
+    } catch { /* ignore */ }
+  },
+
+  _renderCookieList() {
+    const search = this._cookieSearchFilter.value.toLowerCase();
+    const filtered = search
+      ? this.cookieData.filter(c => c.name.toLowerCase().includes(search) || c.value.toLowerCase().includes(search) || (c.domain || '').toLowerCase().includes(search))
+      : this.cookieData;
+
+    if (filtered.length === 0) {
+      this.requestList.innerHTML = `<div class="spotlight-empty">${this.cookieData.length === 0 ? 'No cookies found' : 'No cookies match filter'}</div>`;
+      return;
+    }
+
+    const table = document.createElement('div');
+    table.className = 'storage-table';
+
+    const header = document.createElement('div');
+    header.className = 'storage-header-row cookie-header';
+    header.innerHTML = '<span class="cookie-col-name">Name</span><span class="cookie-col-value">Value</span><span class="cookie-col-domain">Domain</span><span class="cookie-col-flags">Flags</span><span class="storage-col-actions"></span>';
+    table.appendChild(header);
+
+    filtered.forEach(cookie => {
+      const row = document.createElement('div');
+      row.className = 'storage-row';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'cookie-col-name';
+      nameEl.textContent = cookie.name;
+      nameEl.title = cookie.name;
+
+      const valEl = document.createElement('span');
+      valEl.className = 'cookie-col-value';
+      valEl.textContent = cookie.value.length > 80 ? cookie.value.substring(0, 80) + '...' : cookie.value;
+      valEl.title = cookie.value;
+
+      const domainEl = document.createElement('span');
+      domainEl.className = 'cookie-col-domain';
+      domainEl.textContent = cookie.domain || '';
+
+      const flagsEl = document.createElement('span');
+      flagsEl.className = 'cookie-col-flags';
+      const flags = [];
+      if (cookie.secure) flags.push('Secure');
+      if (cookie.httpOnly) flags.push('HttpOnly');
+      if (cookie.sameSite && cookie.sameSite !== 'unspecified') flags.push(cookie.sameSite);
+      flagsEl.textContent = flags.join(', ');
+
+      const actionsEl = document.createElement('span');
+      actionsEl.className = 'storage-col-actions';
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn-storage-action btn-storage-delete';
+      delBtn.textContent = 'Del';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        try {
+          chrome.runtime?.sendMessage({
+            type: 'spotlight:delete_cookie',
+            name: cookie.name,
+            url: (cookie.secure ? 'https://' : 'http://') + cookie.domain + cookie.path
+          }, () => {
+            setTimeout(() => this._refreshCookies(), 50);
+          });
+        } catch { /* ignore */ }
+      });
+      actionsEl.appendChild(delBtn);
+
+      row.appendChild(nameEl);
+      row.appendChild(valEl);
+      row.appendChild(domainEl);
+      row.appendChild(flagsEl);
+      row.appendChild(actionsEl);
+
+      // Click to expand full value
+      row.addEventListener('click', () => {
+        const existing = row.querySelector('.storage-expanded-value');
+        if (existing) { existing.remove(); return; }
+        const expanded = document.createElement('div');
+        expanded.className = 'storage-expanded-value';
+        const details = document.createElement('div');
+        details.className = 'cookie-details';
+        details.innerHTML = `
+          <div><strong>Name:</strong> ${this._escapeHtml(cookie.name)}</div>
+          <div><strong>Value:</strong> ${this._escapeHtml(cookie.value)}</div>
+          <div><strong>Domain:</strong> ${this._escapeHtml(cookie.domain || '')}</div>
+          <div><strong>Path:</strong> ${this._escapeHtml(cookie.path || '/')}</div>
+          <div><strong>Expires:</strong> ${cookie.expirationDate ? new Date(cookie.expirationDate * 1000).toLocaleString() : 'Session'}</div>
+          <div><strong>Secure:</strong> ${cookie.secure ? 'Yes' : 'No'}</div>
+          <div><strong>HttpOnly:</strong> ${cookie.httpOnly ? 'Yes' : 'No'}</div>
+          <div><strong>SameSite:</strong> ${cookie.sameSite || 'unspecified'}</div>
+        `;
+        expanded.appendChild(details);
+        row.appendChild(expanded);
+      });
+
+      table.appendChild(row);
+    });
+
+    this.requestList.innerHTML = '';
+    this.requestList.appendChild(table);
+  },
+
+  // ─── Diff Methods ──────────────────────────────────────────
+
+  _toggleDiffSelect(reqId) {
+    if (this.diffSelected.has(reqId)) {
+      this.diffSelected.delete(reqId);
+    } else {
+      if (this.diffSelected.size >= 2) {
+        // Remove the oldest selection
+        const first = this.diffSelected.values().next().value;
+        this.diffSelected.delete(first);
+      }
+      this.diffSelected.add(reqId);
+    }
+    // Update checkbox visuals
+    this.requestList.querySelectorAll('.diff-checkbox').forEach(cb => {
+      const rowId = cb.closest('.request-row')?.dataset.id;
+      cb.classList.toggle('checked', this.diffSelected.has(rowId));
+    });
+    // Show/hide compare bar
+    this._updateDiffBar();
+  },
+
+  _updateDiffBar() {
+    let bar = this.panel.querySelector('.diff-compare-bar');
+    if (this.diffSelected.size === 2) {
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'diff-compare-bar';
+        bar.innerHTML = '<span>2 requests selected</span><button class="btn-copy diff-compare-btn">Compare</button><button class="btn-copy diff-clear-btn">Clear</button>';
+        bar.querySelector('.diff-compare-btn').addEventListener('click', () => this._showDiff());
+        bar.querySelector('.diff-clear-btn').addEventListener('click', () => {
+          this.diffSelected.clear();
+          this.renderList();
+        });
+        this.panel.appendChild(bar);
+      }
+    } else if (bar) {
+      bar.remove();
+    }
+  },
+
+  _showDiff() {
+    const ids = Array.from(this.diffSelected);
+    const reqA = this.requests.find(r => r.id === ids[0]);
+    const reqB = this.requests.find(r => r.id === ids[1]);
+    if (!reqA || !reqB) return;
+
+    // Remove existing overlay if any
+    const existing = this.panel.querySelector('.diff-overlay');
+    if (existing) existing.remove();
+
+    const overlay = document.createElement('div');
+    overlay.className = 'diff-overlay';
+
+    const header = document.createElement('div');
+    header.className = 'diff-header';
+    header.innerHTML = `<span class="diff-title">Request Comparison</span>`;
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'btn-copy';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => overlay.remove());
+    header.appendChild(closeBtn);
+    overlay.appendChild(header);
+
+    const body = document.createElement('div');
+    body.className = 'diff-body';
+
+    // Build comparison sections
+    const sections = [
+      { title: 'General', rows: [
+        ['URL', reqA.url, reqB.url],
+        ['Method', reqA.method, reqB.method],
+        ['Status', String(reqA.status || ''), String(reqB.status || '')],
+        ['Duration', reqA.duration + 'ms', reqB.duration + 'ms']
+      ]},
+      { title: 'Request Headers', rows: this._diffHeaders(reqA.requestHeaders, reqB.requestHeaders) },
+      { title: 'Response Headers', rows: this._diffHeaders(reqA.responseHeaders, reqB.responseHeaders) }
+    ];
+
+    sections.forEach(section => {
+      const sectionEl = document.createElement('div');
+      sectionEl.className = 'diff-section';
+      sectionEl.innerHTML = `<div class="detail-section-title">${section.title}</div>`;
+
+      const table = document.createElement('table');
+      table.className = 'diff-table';
+      table.innerHTML = '<tr class="diff-table-header"><th>Field</th><th>Request A</th><th>Request B</th></tr>';
+
+      section.rows.forEach(([field, valA, valB]) => {
+        const tr = document.createElement('tr');
+        const isDiff = valA !== valB;
+        tr.className = isDiff ? 'diff-changed' : '';
+        tr.innerHTML = `<td class="diff-field">${this._escapeHtml(field)}</td><td class="diff-val-a">${this._escapeHtml(valA || '')}</td><td class="diff-val-b">${this._escapeHtml(valB || '')}</td>`;
+        table.appendChild(tr);
+      });
+
+      sectionEl.appendChild(table);
+      body.appendChild(sectionEl);
+    });
+
+    // Request body diff
+    if (reqA.requestBody || reqB.requestBody) {
+      body.appendChild(this._buildBodyDiffSection('Request Body', reqA.requestBody, reqB.requestBody));
+    }
+
+    // Action buttons for each request (above response body)
+    const makeActions = (req, label) => {
+      const row = document.createElement('div');
+      row.className = 'diff-action-row';
+      row.innerHTML = `<span class="diff-action-label">${label}: <strong>${req.method} ${this._escapeHtml(req.url.length > 60 ? req.url.substring(0, 60) + '...' : req.url)}</strong></span>`;
+
+      const btns = document.createElement('span');
+      btns.className = 'diff-action-buttons';
+
+      if (req.responseBody) {
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'btn-copy';
+        copyBtn.textContent = 'Copy';
+        copyBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          navigator.clipboard.writeText(req.responseBody).then(() => {
+            copyBtn.textContent = 'Copied!';
+            copyBtn.classList.add('copied');
+            setTimeout(() => { copyBtn.textContent = 'Copy'; copyBtn.classList.remove('copied'); }, 1500);
+          }).catch(() => {});
+        });
+        btns.appendChild(copyBtn);
+      }
+
+      const curlBtn = document.createElement('button');
+      curlBtn.className = 'btn-copy';
+      curlBtn.textContent = 'cURL';
+      curlBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        navigator.clipboard.writeText(this._buildCurl(req)).then(() => {
+          curlBtn.textContent = 'Copied!';
+          curlBtn.classList.add('copied');
+          setTimeout(() => { curlBtn.textContent = 'cURL'; curlBtn.classList.remove('copied'); }, 1500);
+        }).catch(() => {});
+      });
+      btns.appendChild(curlBtn);
+
+      const replayBtn = document.createElement('button');
+      replayBtn.className = 'btn-copy';
+      replayBtn.textContent = 'Replay';
+      replayBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        replayBtn.textContent = 'Replaying...';
+        replayBtn.classList.add('copied');
+        this._replayRequest(req).then(() => {
+          replayBtn.textContent = 'Replayed!';
+          setTimeout(() => {
+            replayBtn.textContent = 'Replay';
+            replayBtn.classList.remove('copied');
+            this._showDiff();
+          }, 800);
+        });
+      });
+      btns.appendChild(replayBtn);
+
+      row.appendChild(btns);
+      return row;
+    };
+
+    const actionsSection = document.createElement('div');
+    actionsSection.className = 'diff-section diff-actions-section';
+    actionsSection.appendChild(makeActions(reqA, 'Request A'));
+    actionsSection.appendChild(makeActions(reqB, 'Request B'));
+    body.appendChild(actionsSection);
+
+    // Response body diff
+    if (reqA.responseBody || reqB.responseBody) {
+      body.appendChild(this._buildBodyDiffSection('Response Body', reqA.responseBody, reqB.responseBody));
+    }
+
+    overlay.appendChild(body);
+    this.panel.querySelector('.spotlight-requests').appendChild(overlay);
+  },
+
+  _diffHeaders(headersA, headersB) {
+    const a = headersA || {};
+    const b = headersB || {};
+    const allKeys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+    return allKeys.map(key => [key, a[key] || '', b[key] || '']);
+  },
+
+  _buildBodyDiffSection(title, bodyA, bodyB) {
+    const section = document.createElement('div');
+    section.className = 'diff-section';
+    section.innerHTML = `<div class="detail-section-title">${title}</div>`;
+
+    const container = document.createElement('div');
+    container.className = 'diff-body-container';
+
+    const sideA = document.createElement('div');
+    sideA.className = 'diff-body-side';
+    sideA.innerHTML = '<div class="diff-body-label">Request A</div>';
+    const contentA = document.createElement('div');
+    contentA.className = 'diff-body-content';
+    if (bodyA) contentA.appendChild(SpotlightJSON.render(bodyA));
+    else contentA.innerHTML = '<span class="detail-empty">No body</span>';
+    sideA.appendChild(contentA);
+
+    const sideB = document.createElement('div');
+    sideB.className = 'diff-body-side';
+    sideB.innerHTML = '<div class="diff-body-label">Request B</div>';
+    const contentB = document.createElement('div');
+    contentB.className = 'diff-body-content';
+    if (bodyB) contentB.appendChild(SpotlightJSON.render(bodyB));
+    else contentB.innerHTML = '<span class="detail-empty">No body</span>';
+    sideB.appendChild(contentB);
+
+    container.appendChild(sideA);
+    container.appendChild(sideB);
+    section.appendChild(container);
+    return section;
+  },
+
+  // ─── Export Methods ─────────────────────────────────────────
+
+  _exportData() {
+    if (this.activeView === 'network') {
+      this._exportHAR();
+    } else if (this.activeView === 'console') {
+      this._exportConsoleJSON();
+    } else if (this.activeView === 'storage') {
+      this._exportStorageJSON();
+    } else if (this.activeView === 'cookies') {
+      this._exportCookiesJSON();
+    }
+  },
+
+  _exportHAR() {
+    const har = {
+      log: {
+        version: '1.2',
+        creator: { name: 'Spotlight', version: '1.0.0' },
+        entries: this.requests.filter(r => !r.pending).map(req => ({
+          startedDateTime: new Date(performance.timeOrigin + req.startTime).toISOString(),
+          time: req.duration,
+          request: {
+            method: req.method,
+            url: (() => { try { return new URL(req.url, window.location.origin).href; } catch { return req.url; } })(),
+            httpVersion: 'HTTP/1.1',
+            headers: Object.entries(req.requestHeaders || {}).map(([name, value]) => ({ name, value })),
+            queryString: [],
+            bodySize: req.requestBody ? req.requestBody.length : 0,
+            postData: req.requestBody ? { mimeType: (req.requestHeaders || {})['content-type'] || 'application/octet-stream', text: req.requestBody } : undefined
+          },
+          response: {
+            status: req.status,
+            statusText: req.statusText || '',
+            httpVersion: 'HTTP/1.1',
+            headers: Object.entries(req.responseHeaders || {}).map(([name, value]) => ({ name, value })),
+            content: {
+              size: req.responseBody ? req.responseBody.length : 0,
+              mimeType: (req.responseHeaders || {})['content-type'] || 'application/octet-stream',
+              text: req.responseBody || ''
+            },
+            bodySize: req.responseBody ? req.responseBody.length : 0
+          },
+          cache: {},
+          timings: { send: 0, wait: req.duration, receive: 0 }
+        }))
+      }
+    };
+    this._downloadJSON(har, 'spotlight-network.har');
+  },
+
+  _exportConsoleJSON() {
+    const data = this.consoleEntries.map(e => ({
+      level: e.level,
+      message: e.message,
+      timestamp: new Date(performance.timeOrigin + e.timestamp).toISOString(),
+      args: e.args,
+      stack: e.stack,
+      source: e.source
+    }));
+    this._downloadJSON(data, 'spotlight-console.json');
+  },
+
+  _exportStorageJSON() {
+    this._downloadJSON(this.storageData[this.activeStorageType], 'spotlight-' + this.activeStorageType + 'Storage.json');
+  },
+
+  _exportCookiesJSON() {
+    this._downloadJSON(this.cookieData, 'spotlight-cookies.json');
+  },
+
+  _downloadJSON(data, filename) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 100);
   },
 
   _scrollToBottom() {
