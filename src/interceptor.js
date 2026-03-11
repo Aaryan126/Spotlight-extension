@@ -64,29 +64,41 @@
 
   function dispatchConsole(data) {
     try {
+      // Data is already serialized (serializeArg produces plain strings/objects),
+      // so we can pass directly without an expensive deep clone
       window.dispatchEvent(new CustomEvent('__spotlight_console__', {
-        detail: JSON.parse(JSON.stringify(data))
+        detail: data
       }));
     } catch { /* ignore dispatch errors */ }
   }
 
+  const SERIALIZE_MAX = 10240; // 10KB per argument (not 100KB)
+
   function serializeArg(arg) {
     if (arg === null) return { type: 'null', value: 'null' };
     if (arg === undefined) return { type: 'undefined', value: 'undefined' };
-    if (typeof arg === 'string') return { type: 'string', value: arg };
+    if (typeof arg === 'string') return { type: 'string', value: arg.length > SERIALIZE_MAX ? arg.substring(0, SERIALIZE_MAX) + '...' : arg };
     if (typeof arg === 'number' || typeof arg === 'boolean') return { type: typeof arg, value: String(arg) };
     if (arg instanceof Error) {
       return { type: 'error', value: arg.message, stack: arg.stack || '' };
     }
+    // Skip DOM nodes — they're huge and circular
+    if (typeof Node !== 'undefined' && arg instanceof Node) {
+      return { type: 'string', value: `[${arg.nodeName || 'Node'}]` };
+    }
     try {
-      const json = JSON.stringify(arg, null, 2);
-      if (json !== undefined && json.length <= MAX_BODY_SIZE) {
-        return { type: 'object', value: json };
-      }
-      return { type: 'object', value: json ? json.substring(0, MAX_BODY_SIZE) + '\n--- Truncated ---' : '[Unserializable]' };
+      let charCount = 0;
+      const json = JSON.stringify(arg, function (key, val) {
+        charCount += (key.length + 4);
+        if (charCount > SERIALIZE_MAX) return undefined; // bail early
+        if (typeof val === 'string' && val.length > 500) return val.substring(0, 500) + '...';
+        return val;
+      }, 2);
+      if (json === undefined) return { type: 'object', value: '[Unserializable]' };
+      return { type: 'object', value: json.length > SERIALIZE_MAX ? json.substring(0, SERIALIZE_MAX) + '\n--- Truncated ---' : json };
     } catch {
       try {
-        return { type: 'object', value: String(arg) };
+        return { type: 'object', value: String(arg).substring(0, 200) };
       } catch {
         return { type: 'object', value: '[Unserializable]' };
       }

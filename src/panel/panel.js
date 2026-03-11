@@ -24,6 +24,8 @@ const SpotlightPanel = {
   isCollapsed: false,
   isPinned: false,
 
+  _badgeCached: null,
+
   // Drag state
   _drag: { active: false, startX: 0, startY: 0, startLeft: 0, startTop: 0 },
   // Resize state
@@ -249,6 +251,7 @@ const SpotlightPanel = {
     this.root.appendChild(this.panel);
 
     // Store references
+    this._fabBadge = this.fab.querySelector('.fab-badge');
     this._countEl = titlebar.querySelector('.request-count');
     this._filterCountEl = filters.querySelector('.filter-count');
     this._methodFilter = filters.querySelector('.filter-method');
@@ -457,11 +460,16 @@ const SpotlightPanel = {
    */
   addRequest(data) {
     if (this.isPaused && !data.pending) {
-      // If paused, still update pending→complete for existing entries
       const idx = this.requests.findIndex(r => r.id === data.id);
       if (idx !== -1 && this.requests[idx].pending) {
         this.requests[idx] = data;
-        this.renderList();
+        // Update in-place if visible
+        if (this.activeView === 'network') {
+          const existingRow = this.requestList.querySelector(`[data-id="${data.id}"]`);
+          if (existingRow) {
+            existingRow.replaceWith(this._buildRow(data));
+          }
+        }
       }
       return;
     }
@@ -471,23 +479,41 @@ const SpotlightPanel = {
     const existing = this.requests.findIndex(r => r.id === data.id);
     if (existing !== -1) {
       this.requests[existing] = data;
+      // Update existing row in-place
+      if (this.activeView === 'network') {
+        const existingRow = this.requestList.querySelector(`[data-id="${data.id}"]`);
+        if (existingRow) {
+          existingRow.replaceWith(this._buildRow(data));
+        }
+      }
     } else {
       this.requests.push(data);
-      // Auto-star if this endpoint was previously starred
       const persistKey = data.method + '|' + data.url;
       if (this.starredKeys.has(persistKey)) {
         this.starred.add(data.id);
       }
-      // Enforce circular buffer
       while (this.requests.length > this.maxRequests) {
         const removed = this.requests.shift();
         this.expanded.delete(removed.id);
         delete this.activeTab[removed.id];
         this.starred.delete(removed.id);
+        // Remove oldest row from DOM (oldest is at the top)
+        if (this.activeView === 'network' && this.requestList.firstChild) {
+          const first = this.requestList.firstChild;
+          if (first.dataset?.id === removed.id) first.remove();
+        }
+      }
+      // Append new row to DOM incrementally (newest at bottom)
+      if (this.activeView === 'network') {
+        if (this._passesNetworkFilter(data)) {
+          const empty = this.requestList.querySelector('.spotlight-empty');
+          if (empty) empty.remove();
+          this.requestList.appendChild(this._buildRow(data));
+          this._scrollToBottom();
+        }
       }
     }
 
-    this.renderList();
     this._updateCount();
     this._updateFabBadge();
   },
@@ -503,49 +529,114 @@ const SpotlightPanel = {
     while (this.consoleEntries.length > this.maxConsoleEntries) {
       const removed = this.consoleEntries.shift();
       this.expandedConsole.delete(removed.id);
+      // Remove oldest row from DOM (oldest is at the top)
+      if (this.activeView === 'console' && this.requestList.firstChild) {
+        const first = this.requestList.firstChild;
+        if (first.dataset?.id === removed.id) first.remove();
+      }
     }
 
+    // Append new row to DOM incrementally (newest at bottom)
     if (this.activeView === 'console') {
-      this.renderList();
+      if (this._passesConsoleFilter(data)) {
+        const empty = this.requestList.querySelector('.spotlight-empty');
+        if (empty) empty.remove();
+        this.requestList.appendChild(this._buildConsoleRow(data));
+        this._scrollToBottom();
+      }
     }
+
     this._updateCount();
     this._updateFabBadge();
+  },
+
+  /**
+   * Quick filter check for a single network request (avoids full array filter).
+   */
+  _passesNetworkFilter(req) {
+    const method = this._methodFilter.value;
+    const status = this._statusFilter.value;
+    const search = this._searchFilter.value.toLowerCase();
+
+    if (method !== 'ALL' && req.method !== method) return false;
+    if (status !== 'ALL') {
+      if (status === 'ERR') { if (!req.error) return false; }
+      else {
+        const s = String(req.status);
+        if (!s.startsWith(status.charAt(0))) return false;
+      }
+    }
+    if (search && !(req.url.toLowerCase().includes(search) ||
+        (req.requestBody && req.requestBody.toLowerCase().includes(search)) ||
+        (req.responseBody && req.responseBody.toLowerCase().includes(search)))) {
+      return false;
+    }
+    return true;
+  },
+
+  /**
+   * Quick filter check for a single console entry.
+   */
+  _passesConsoleFilter(entry) {
+    const level = this._consoleLevelFilter.value;
+    const search = this._consoleSearchFilter.value.toLowerCase();
+
+    if (level !== 'ALL' && entry.level !== level) return false;
+    if (search) {
+      const haystack = [entry.message, entry.stack, entry.source?.file]
+        .filter(Boolean).join(' ').toLowerCase();
+      if (!haystack.includes(search)) return false;
+    }
+    return true;
   },
 
   _updateCount() {
     if (this.activeView === 'console') {
       const total = this.consoleEntries.length;
-      const filtered = this._filterConsoleEntries().length;
       this._countEl.textContent = `(${total})`;
 
-      if (filtered !== total) {
+      // Only compute filtered count if filters are active
+      const levelFilter = this._consoleLevelFilter.value;
+      const searchFilter = this._consoleSearchFilter.value;
+      if (levelFilter !== 'ALL' || searchFilter) {
+        const filtered = this._lastFilteredCount != null ? this._lastFilteredCount : this._filterConsoleEntries().length;
         this._consoleFilterCountEl.textContent = `${filtered}/${total}`;
       } else {
         this._consoleFilterCountEl.textContent = '';
       }
     } else {
       const total = this.requests.length;
-      const filtered = SpotlightFilters.apply(this.requests).length;
       this._countEl.textContent = `(${total})`;
 
-      if (filtered !== total) {
+      const method = this._methodFilter.value;
+      const status = this._statusFilter.value;
+      const search = this._searchFilter.value;
+      if (method !== 'ALL' || status !== 'ALL' || search) {
+        const filtered = SpotlightFilters.apply(this.requests).length;
         this._filterCountEl.textContent = `${filtered}/${total}`;
       } else {
         this._filterCountEl.textContent = '';
       }
     }
 
-    // Notify background
-    try {
-      const count = this.requests.length + this.consoleEntries.length;
-      chrome.runtime?.sendMessage({ type: 'spotlight:request_count', count });
-    } catch { /* ignore */ }
+    // Throttle background messages — at most once per 500ms
+    if (!this._countMsgTimeout) {
+      this._countMsgTimeout = setTimeout(() => {
+        this._countMsgTimeout = null;
+        try {
+          const count = this.requests.length + this.consoleEntries.length;
+          chrome.runtime?.sendMessage({ type: 'spotlight:request_count', count });
+        } catch { /* ignore */ }
+      }, 500);
+    }
   },
 
   _updateFabBadge() {
-    const badge = this.fab.querySelector('.fab-badge');
-    if (!badge) return;
     const count = this.requests.length + this.consoleEntries.length;
+    if (count === this._badgeCached) return;
+    this._badgeCached = count;
+    const badge = this._fabBadge;
+    if (!badge) return;
     badge.textContent = count > 99 ? '99+' : String(count);
     badge.style.display = count > 0 ? '' : 'none';
   },
@@ -567,39 +658,42 @@ const SpotlightPanel = {
 
     if (filtered.length === 0) {
       const msg = this.requests.length === 0
-        ? '<div class="empty-icon">\u{1F50D}</div>Waiting for API calls...'
-        : '<div class="empty-icon">\u{1F50E}</div>No requests match filters';
+        ? 'Waiting for API calls...'
+        : 'No requests match filters';
       this.requestList.innerHTML = `<div class="spotlight-empty">${msg}</div>`;
       return;
     }
 
     const fragment = document.createDocumentFragment();
-    for (let i = filtered.length - 1; i >= 0; i--) {
+    for (let i = 0; i < filtered.length; i++) {
       fragment.appendChild(this._buildRow(filtered[i]));
     }
 
     this.requestList.innerHTML = '';
     this.requestList.appendChild(fragment);
+    this._scrollToBottom();
   },
 
   _renderConsoleList() {
     const filtered = this._filterConsoleEntries();
+    this._lastFilteredCount = filtered.length;
 
     if (filtered.length === 0) {
       const msg = this.consoleEntries.length === 0
-        ? '<div class="empty-icon">\u{1F4DD}</div>Waiting for console output...'
-        : '<div class="empty-icon">\u{1F50E}</div>No entries match filters';
+        ? 'Waiting for console output...'
+        : 'No entries match filters';
       this.requestList.innerHTML = `<div class="spotlight-empty">${msg}</div>`;
       return;
     }
 
     const fragment = document.createDocumentFragment();
-    for (let i = filtered.length - 1; i >= 0; i--) {
+    for (let i = 0; i < filtered.length; i++) {
       fragment.appendChild(this._buildConsoleRow(filtered[i]));
     }
 
     this.requestList.innerHTML = '';
     this.requestList.appendChild(fragment);
+    this._scrollToBottom();
   },
 
   _filterConsoleEntries() {
@@ -1107,6 +1201,10 @@ const SpotlightPanel = {
         }))
       }));
     } catch { /* ignore */ }
+  },
+
+  _scrollToBottom() {
+    this.requestList.scrollTop = this.requestList.scrollHeight;
   },
 
   _escapeHtml(str) {
