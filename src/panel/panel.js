@@ -30,6 +30,11 @@ const SpotlightPanel = {
   storageData: { local: [], session: [] },
   activeStorageType: 'local',
   cookieData: [],
+  // WebSocket
+  wsConnections: {},  // Map of wsId -> { id, url, readyState, messages[], startTime, duration, protocol, error }
+  // Waterfall
+  waterfallMode: false,
+  _waterfallRenderTimer: null,
   // Diff
   diffSelected: new Set(), // request IDs selected for diff (max 2)
 
@@ -212,6 +217,8 @@ const SpotlightPanel = {
         <option value="PATCH">PATCH</option>
         <option value="DELETE">DEL</option>
         <option value="OPTIONS">OPT</option>
+        <option value="WS">WS</option>
+        <option value="GQL">GQL</option>
       </select>
       <select class="filter-status" title="Filter by status">
         <option value="ALL">All</option>
@@ -221,11 +228,15 @@ const SpotlightPanel = {
         <option value="5xx">5xx</option>
         <option value="ERR">Error</option>
       </select>
-      <input type="text" class="filter-search" placeholder="Filter URL or body..." />
+      <input type="text" class="filter-search" placeholder="Filter... or /regex/i" />
       <span class="filter-count"></span>
+      <button class="btn-waterfall" title="Toggle waterfall view">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="3" y1="6" x2="15" y2="6"/><line x1="6" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="12" y2="18"/></svg>
+      </button>
     `;
     this.panel.appendChild(filters);
     this._networkFilters = filters;
+    this._btnWaterfall = filters.querySelector('.btn-waterfall');
 
     // Console filter bar (hidden by default)
     const consoleFilters = document.createElement('div');
@@ -240,7 +251,7 @@ const SpotlightPanel = {
         <option value="error">ERROR</option>
         <option value="exception">EXCEPTION</option>
       </select>
-      <input type="text" class="filter-console-search" placeholder="Filter messages..." />
+      <input type="text" class="filter-console-search" placeholder="Filter... or /regex/i" />
       <span class="filter-count console-filter-count"></span>
     `;
     this.panel.appendChild(consoleFilters);
@@ -349,9 +360,25 @@ const SpotlightPanel = {
     this._searchFilter.addEventListener('input', () => {
       clearTimeout(searchTimeout);
       searchTimeout = setTimeout(() => {
-        SpotlightFilters.set('search', this._searchFilter.value);
+        const val = this._searchFilter.value;
+        SpotlightFilters.set('search', val);
+        // Visual indicator for regex mode
+        this._searchFilter.classList.remove('regex-active', 'regex-invalid');
+        const rm = val.match(/^\/(.+)\/([gimsuy]*)$/);
+        if (rm) {
+          try { new RegExp(rm[1], rm[2] || undefined); this._searchFilter.classList.add('regex-active'); }
+          catch { this._searchFilter.classList.add('regex-invalid'); }
+        }
         this.renderList();
       }, 150);
+    });
+
+    // Waterfall toggle
+    this._btnWaterfall.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.waterfallMode = !this.waterfallMode;
+      this._btnWaterfall.classList.toggle('active', this.waterfallMode);
+      this.renderList();
     });
 
     // Console filter changes
@@ -363,6 +390,13 @@ const SpotlightPanel = {
     this._consoleSearchFilter.addEventListener('input', () => {
       clearTimeout(consoleSearchTimeout);
       consoleSearchTimeout = setTimeout(() => {
+        const val = this._consoleSearchFilter.value;
+        this._consoleSearchFilter.classList.remove('regex-active', 'regex-invalid');
+        const rm = val.match(/^\/(.+)\/([gimsuy]*)$/);
+        if (rm) {
+          try { new RegExp(rm[1], rm[2] || undefined); this._consoleSearchFilter.classList.add('regex-active'); }
+          catch { this._consoleSearchFilter.classList.add('regex-invalid'); }
+        }
         this.renderList();
       }, 150);
     });
@@ -439,6 +473,7 @@ const SpotlightPanel = {
         this.expanded.clear();
         this.activeTab = {};
         this.diffSelected.clear();
+        this.wsConnections = {};
       }
       this.renderList();
       this._updateCount();
@@ -558,9 +593,13 @@ const SpotlightPanel = {
         this.requests[idx] = data;
         // Update in-place if visible
         if (this.activeView === 'network') {
-          const existingRow = this.requestList.querySelector(`[data-id="${data.id}"]`);
-          if (existingRow) {
-            existingRow.replaceWith(this._buildRow(data));
+          if (this.waterfallMode) {
+            this._scheduleWaterfallRender();
+          } else {
+            const existingRow = this.requestList.querySelector(`[data-id="${data.id}"]`);
+            if (existingRow) {
+              existingRow.replaceWith(this._buildRow(data));
+            }
           }
         }
       }
@@ -574,9 +613,13 @@ const SpotlightPanel = {
       this.requests[existing] = data;
       // Update existing row in-place
       if (this.activeView === 'network') {
-        const existingRow = this.requestList.querySelector(`[data-id="${data.id}"]`);
-        if (existingRow) {
-          existingRow.replaceWith(this._buildRow(data));
+        if (this.waterfallMode) {
+          this._scheduleWaterfallRender();
+        } else {
+          const existingRow = this.requestList.querySelector(`[data-id="${data.id}"]`);
+          if (existingRow) {
+            existingRow.replaceWith(this._buildRow(data));
+          }
         }
       }
     } else {
@@ -598,7 +641,9 @@ const SpotlightPanel = {
       }
       // Append new row to DOM incrementally (newest at bottom)
       if (this.activeView === 'network') {
-        if (this._passesNetworkFilter(data)) {
+        if (this.waterfallMode) {
+          this._scheduleWaterfallRender();
+        } else if (this._passesNetworkFilter(data)) {
           const empty = this.requestList.querySelector('.spotlight-empty');
           if (empty) empty.remove();
           this.requestList.appendChild(this._buildRow(data));
@@ -644,6 +689,136 @@ const SpotlightPanel = {
   },
 
   /**
+   * Handle a WebSocket lifecycle event (connecting, open, close, error).
+   */
+  addWebSocket(data) {
+    if (this.isPaused && data.event !== 'close' && data.event !== 'error') return;
+
+    let conn = this.wsConnections[data.id];
+
+    if (!conn) {
+      // New WS connection — add to requests array as a special entry
+      conn = {
+        id: data.id,
+        type: 'ws',
+        method: 'WS',
+        url: data.url,
+        status: 0,
+        statusText: 'Connecting',
+        requestHeaders: {},
+        responseHeaders: {},
+        requestBody: null,
+        responseBody: null,
+        startTime: data.startTime,
+        duration: 0,
+        pending: true,
+        error: null,
+        wsMessages: [],
+        wsReadyState: 0,
+        wsProtocol: '',
+        wsMsgSentCount: 0,
+        wsMsgReceivedCount: 0
+      };
+      this.wsConnections[data.id] = conn;
+      this.requests.push(conn);
+
+      while (this.requests.length > this.maxRequests) {
+        const removed = this.requests.shift();
+        this.expanded.delete(removed.id);
+        delete this.activeTab[removed.id];
+        this.starred.delete(removed.id);
+        if (removed.type === 'ws') delete this.wsConnections[removed.id];
+      }
+
+      if (this.activeView === 'network') {
+        if (this._passesNetworkFilter(conn)) {
+          const empty = this.requestList.querySelector('.spotlight-empty');
+          if (empty) empty.remove();
+          this.requestList.appendChild(this._buildRow(conn));
+          this._scrollToBottom();
+        }
+      }
+    }
+
+    // Update connection state
+    if (data.event === 'open') {
+      conn.status = 101;
+      conn.statusText = 'Connected';
+      conn.pending = false;
+      conn.wsReadyState = 1;
+      conn.wsProtocol = data.protocol || '';
+    } else if (data.event === 'close') {
+      conn.statusText = 'Closed';
+      conn.pending = false;
+      conn.wsReadyState = 3;
+      conn.duration = data.duration || Math.round(performance.now() - conn.startTime);
+      if (data.code && data.code !== 1000) {
+        conn.error = `Close ${data.code}: ${data.reason || 'Abnormal'}`;
+      }
+    } else if (data.event === 'error') {
+      conn.statusText = 'Error';
+      conn.pending = false;
+      conn.error = 'WebSocket error';
+      conn.wsReadyState = data.readyState;
+    }
+
+    // Update existing row in-place
+    if (this.activeView === 'network') {
+      const existingRow = this.requestList.querySelector(`[data-id="${data.id}"]`);
+      if (existingRow) {
+        existingRow.replaceWith(this._buildRow(conn));
+      }
+    }
+
+    this._updateCount();
+    this._updateFabBadge();
+  },
+
+  /**
+   * Handle a WebSocket message (sent or received).
+   */
+  addWebSocketMessage(data) {
+    const conn = this.wsConnections[data.wsId];
+    if (!conn) return;
+
+    const msg = {
+      direction: data.direction,
+      data: data.data,
+      timestamp: data.timestamp,
+      size: data.size || 0
+    };
+
+    conn.wsMessages.push(msg);
+    if (data.direction === 'sent') conn.wsMsgSentCount++;
+    else conn.wsMsgReceivedCount++;
+
+    // Cap messages per connection at 500
+    while (conn.wsMessages.length > 500) {
+      conn.wsMessages.shift();
+    }
+
+    // Build a summary for responseBody (so search works)
+    conn.responseBody = `${conn.wsMsgReceivedCount} received, ${conn.wsMsgSentCount} sent`;
+
+    // Update the row if expanded and on messages tab
+    if (this.activeView === 'network' && this.expanded.has(data.wsId) && this.activeTab[data.wsId] === 'messages') {
+      const existingRow = this.requestList.querySelector(`[data-id="${data.wsId}"]`);
+      if (existingRow) {
+        existingRow.replaceWith(this._buildRow(conn));
+      }
+    } else if (this.activeView === 'network') {
+      // Update the summary badge (message count)
+      const existingRow = this.requestList.querySelector(`[data-id="${data.wsId}"]`);
+      if (existingRow) {
+        const countEl = existingRow.querySelector('.ws-msg-count');
+        if (countEl) {
+          countEl.textContent = `${conn.wsMessages.length} msgs`;
+        }
+      }
+    }
+  },
+
+  /**
    * Quick filter check for a single network request (avoids full array filter).
    */
   _passesNetworkFilter(req) {
@@ -651,18 +826,30 @@ const SpotlightPanel = {
     const status = this._statusFilter.value;
     const search = this._searchFilter.value.toLowerCase();
 
-    if (method !== 'ALL' && req.method !== method) return false;
-    if (status !== 'ALL') {
+    if (method !== 'ALL') {
+      if (method === 'WS') { if (req.type !== 'ws') return false; }
+      else if (method === 'GQL') { if (!this._parseGraphQL(req)) return false; }
+      else if (req.method !== method) return false;
+    }
+    if (status !== 'ALL' && req.type !== 'ws') {
       if (status === 'ERR') { if (!req.error) return false; }
       else {
         const s = String(req.status);
         if (!s.startsWith(status.charAt(0))) return false;
       }
     }
-    if (search && !(req.url.toLowerCase().includes(search) ||
-        (req.requestBody && req.requestBody.toLowerCase().includes(search)) ||
-        (req.responseBody && req.responseBody.toLowerCase().includes(search)))) {
-      return false;
+    if (search) {
+      // Include GraphQL operation name in search
+      const gqlInfo = this._parseGraphQL(req);
+      const gqlText = gqlInfo ? `${gqlInfo.operationType} ${gqlInfo.operationName}` : '';
+      const haystack = [req.url, req.requestBody, req.responseBody, gqlText].filter(Boolean).join(' ');
+      // Also search WS messages
+      if (req.type === 'ws' && req.wsMessages) {
+        const msgText = req.wsMessages.map(m => m.data).join(' ');
+        if (!SpotlightFilters.searchMatches(haystack) && !SpotlightFilters.searchMatches(msgText)) return false;
+      } else if (!SpotlightFilters.searchMatches(haystack)) {
+        return false;
+      }
     }
     return true;
   },
@@ -672,13 +859,13 @@ const SpotlightPanel = {
    */
   _passesConsoleFilter(entry) {
     const level = this._consoleLevelFilter.value;
-    const search = this._consoleSearchFilter.value.toLowerCase();
+    const search = this._consoleSearchFilter.value;
 
     if (level !== 'ALL' && entry.level !== level) return false;
     if (search) {
       const haystack = [entry.message, entry.stack, entry.source?.file]
-        .filter(Boolean).join(' ').toLowerCase();
-      if (!haystack.includes(search)) return false;
+        .filter(Boolean).join(' ');
+      if (!SpotlightFilters.testSearch(search, haystack)) return false;
     }
     return true;
   },
@@ -750,6 +937,16 @@ const SpotlightPanel = {
     this._updateCount();
   },
 
+  _scheduleWaterfallRender() {
+    if (this._waterfallRenderTimer) return;
+    this._waterfallRenderTimer = setTimeout(() => {
+      this._waterfallRenderTimer = null;
+      if (this.activeView === 'network' && this.waterfallMode) {
+        this._renderNetworkList();
+      }
+    }, 100);
+  },
+
   _renderNetworkList() {
     const filtered = SpotlightFilters.apply(this.requests);
 
@@ -761,6 +958,11 @@ const SpotlightPanel = {
       return;
     }
 
+    if (this.waterfallMode) {
+      this._renderWaterfallView(filtered);
+      return;
+    }
+
     const fragment = document.createDocumentFragment();
     for (let i = 0; i < filtered.length; i++) {
       fragment.appendChild(this._buildRow(filtered[i]));
@@ -769,6 +971,148 @@ const SpotlightPanel = {
     this.requestList.innerHTML = '';
     this.requestList.appendChild(fragment);
     this._scrollToBottom();
+  },
+
+  _renderWaterfallView(filtered) {
+    // Compute time metrics
+    const completedReqs = filtered.filter(r => !r.pending && r.startTime > 0);
+    const pendingReqs = filtered.filter(r => r.pending);
+    const now = performance.now();
+
+    let minStart = Infinity;
+    let maxEnd = 0;
+    for (const r of filtered) {
+      if (r.startTime > 0 && r.startTime < minStart) minStart = r.startTime;
+      const end = r.pending ? now : (r.startTime + r.duration);
+      if (end > maxEnd) maxEnd = end;
+    }
+    if (minStart === Infinity) minStart = 0;
+    const totalDuration = maxEnd - minStart || 1; // avoid division by zero
+
+    this.requestList.innerHTML = '';
+
+    // Ruler header
+    const ruler = document.createElement('div');
+    ruler.className = 'wf-ruler';
+    const tickCount = 5;
+    for (let i = 0; i <= tickCount; i++) {
+      const tick = document.createElement('span');
+      tick.className = 'wf-ruler-tick';
+      tick.style.left = (i / tickCount * 100) + '%';
+      const ms = totalDuration * (i / tickCount);
+      tick.textContent = ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms';
+      ruler.appendChild(tick);
+    }
+    this.requestList.appendChild(ruler);
+
+    // Rows
+    const fragment = document.createDocumentFragment();
+    for (const req of filtered) {
+      fragment.appendChild(this._buildWaterfallRow(req, minStart, totalDuration, now));
+    }
+    this.requestList.appendChild(fragment);
+    this._scrollToBottom();
+  },
+
+  _buildWaterfallRow(req, minStart, totalDuration, now) {
+    const row = document.createElement('div');
+    row.className = 'wf-row' + (req.pending ? ' pending' : '') + (req.error ? ' error' : '');
+    row.dataset.id = req.id;
+
+    // Left side: method + URL label
+    const label = document.createElement('div');
+    label.className = 'wf-label';
+
+    const methodEl = document.createElement('span');
+    const gql = this._parseGraphQL(req);
+    if (gql) {
+      methodEl.className = 'method-badge gql';
+      methodEl.textContent = 'GQL';
+    } else {
+      methodEl.className = 'method-badge ' + req.method.toLowerCase();
+      methodEl.textContent = req.method;
+    }
+    label.appendChild(methodEl);
+
+    const urlText = document.createElement('span');
+    urlText.className = 'wf-url';
+    if (gql) {
+      urlText.textContent = gql.operationName;
+    } else {
+      try {
+        const u = new URL(req.url, window.location.origin);
+        urlText.textContent = u.pathname + u.search;
+      } catch {
+        urlText.textContent = req.url;
+      }
+    }
+    urlText.title = req.url;
+    label.appendChild(urlText);
+
+    row.appendChild(label);
+
+    // Right side: timeline bar
+    const timeline = document.createElement('div');
+    timeline.className = 'wf-timeline';
+
+    const bar = document.createElement('div');
+    const offsetStart = (req.startTime > 0 ? req.startTime : minStart) - minStart;
+    const duration = req.pending ? (now - req.startTime) : req.duration;
+    const leftPct = (offsetStart / totalDuration * 100);
+    const widthPct = (duration / totalDuration * 100);
+
+    bar.className = 'wf-bar';
+    bar.style.left = leftPct + '%';
+    bar.style.width = Math.max(widthPct, 0.5) + '%'; // min 0.5% so tiny requests are visible
+
+    // Color by status
+    if (req.pending) {
+      bar.classList.add('wf-pending');
+    } else if (req.error) {
+      bar.classList.add('wf-error');
+    } else if (req.type === 'ws') {
+      bar.classList.add('wf-ws');
+    } else {
+      const s = req.status;
+      if (s >= 500) bar.classList.add('wf-5xx');
+      else if (s >= 400) bar.classList.add('wf-4xx');
+      else if (s >= 300) bar.classList.add('wf-3xx');
+      else bar.classList.add('wf-2xx');
+    }
+
+    // Duration tooltip
+    bar.title = `${req.method} ${req.url}\n${req.pending ? 'Pending...' : duration + 'ms'} | Status: ${req.status || 'N/A'}`;
+
+    timeline.appendChild(bar);
+
+    // Duration text
+    const durEl = document.createElement('span');
+    durEl.className = 'wf-duration';
+    if (!req.pending) {
+      durEl.textContent = req.duration >= 1000 ? (req.duration / 1000).toFixed(1) + 's' : req.duration + 'ms';
+    }
+    timeline.appendChild(durEl);
+
+    row.appendChild(timeline);
+
+    // Click to expand detail (reuse existing detail system)
+    row.addEventListener('click', () => {
+      if (this.expanded.has(req.id)) {
+        this.expanded.delete(req.id);
+      } else {
+        this.expanded.add(req.id);
+        if (!this.activeTab[req.id]) this.activeTab[req.id] = req.type === 'ws' ? 'messages' : 'response';
+      }
+      this.renderList();
+    });
+
+    // Expanded detail
+    if (this.expanded.has(req.id)) {
+      row.classList.add('expanded');
+      row.appendChild(this._buildDetail(req));
+    }
+
+    return row;
   },
 
   _renderConsoleList() {
@@ -795,7 +1139,7 @@ const SpotlightPanel = {
 
   _filterConsoleEntries() {
     const levelFilter = this._consoleLevelFilter.value;
-    const searchFilter = this._consoleSearchFilter.value.toLowerCase();
+    const searchFilter = this._consoleSearchFilter.value;
 
     return this.consoleEntries.filter(entry => {
       if (levelFilter !== 'ALL' && entry.level !== levelFilter) return false;
@@ -804,8 +1148,8 @@ const SpotlightPanel = {
           entry.message,
           entry.stack,
           entry.source?.file
-        ].filter(Boolean).join(' ').toLowerCase();
-        if (!haystack.includes(searchFilter)) return false;
+        ].filter(Boolean).join(' ');
+        if (!SpotlightFilters.testSearch(searchFilter, haystack)) return false;
       }
       return true;
     });
@@ -978,25 +1322,53 @@ const SpotlightPanel = {
       this._saveStarred();
     });
 
+    // GraphQL detection
+    const gql = this._parseGraphQL(req);
+
     // Method badge
     const method = document.createElement('span');
-    method.className = 'method-badge ' + req.method.toLowerCase();
-    method.textContent = req.method;
+    if (gql) {
+      method.className = 'method-badge gql';
+      method.textContent = 'GQL';
+    } else {
+      method.className = 'method-badge ' + req.method.toLowerCase();
+      method.textContent = req.method;
+    }
 
     // URL
     const urlEl = document.createElement('span');
     urlEl.className = 'request-url';
-    try {
-      const u = new URL(req.url, window.location.origin);
-      urlEl.innerHTML = `<span class="url-domain">${this._escapeHtml(u.host)}</span><span class="url-path">${this._escapeHtml(u.pathname + u.search)}</span>`;
-    } catch {
-      urlEl.textContent = req.url;
+    if (gql) {
+      const typeLabel = gql.operationType === 'mutation' ? 'mutation' : gql.operationType === 'subscription' ? 'subscription' : 'query';
+      urlEl.innerHTML = `<span class="gql-op-type">${typeLabel}</span> <span class="gql-op-name">${this._escapeHtml(gql.operationName)}</span>`;
+      urlEl.title = `${typeLabel} ${gql.operationName}\n${req.url}`;
+    } else {
+      try {
+        const u = new URL(req.url, window.location.origin);
+        urlEl.innerHTML = `<span class="url-domain">${this._escapeHtml(u.host)}</span><span class="url-path">${this._escapeHtml(u.pathname + u.search)}</span>`;
+      } catch {
+        urlEl.textContent = req.url;
+      }
+      urlEl.title = req.url;
     }
-    urlEl.title = req.url;
 
     // Status badge
     const status = document.createElement('span');
-    if (req.pending) {
+    if (req.type === 'ws') {
+      if (req.pending) {
+        status.className = 'status-badge pending';
+        status.textContent = '...';
+      } else if (req.error) {
+        status.className = 'status-badge error';
+        status.textContent = 'ERR';
+      } else if (req.wsReadyState === 1) {
+        status.className = 'status-badge ws-open';
+        status.textContent = 'OPEN';
+      } else {
+        status.className = 'status-badge s0';
+        status.textContent = req.statusText || 'Closed';
+      }
+    } else if (req.pending) {
       status.className = 'status-badge pending';
       status.textContent = '...';
     } else if (req.error) {
@@ -1009,22 +1381,30 @@ const SpotlightPanel = {
       status.textContent = s || '0';
     }
 
-    // Duration
+    // Duration / WS message count
     const duration = document.createElement('span');
     duration.className = 'request-duration';
-    duration.textContent = req.pending ? '' : (req.duration >= 1000 ? (req.duration / 1000).toFixed(1) + 's' : req.duration + 'ms');
+    if (req.type === 'ws') {
+      const msgCount = req.wsMessages ? req.wsMessages.length : 0;
+      duration.className = 'request-duration ws-msg-count';
+      duration.textContent = msgCount > 0 ? `${msgCount} msgs` : '';
+    } else {
+      duration.textContent = req.pending ? '' : (req.duration >= 1000 ? (req.duration / 1000).toFixed(1) + 's' : req.duration + 'ms');
+    }
 
     summary.appendChild(starBtn);
 
-    // Diff checkbox
-    const diffCb = document.createElement('span');
-    diffCb.className = 'diff-checkbox' + (this.diffSelected.has(req.id) ? ' checked' : '');
-    diffCb.title = 'Select for comparison';
-    diffCb.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this._toggleDiffSelect(req.id);
-    });
-    summary.appendChild(diffCb);
+    // Diff checkbox (not for WS)
+    if (req.type !== 'ws') {
+      const diffCb = document.createElement('span');
+      diffCb.className = 'diff-checkbox' + (this.diffSelected.has(req.id) ? ' checked' : '');
+      diffCb.title = 'Select for comparison';
+      diffCb.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._toggleDiffSelect(req.id);
+      });
+      summary.appendChild(diffCb);
+    }
 
     summary.appendChild(method);
     summary.appendChild(urlEl);
@@ -1038,7 +1418,7 @@ const SpotlightPanel = {
         this.expanded.delete(req.id);
       } else {
         this.expanded.add(req.id);
-        if (!this.activeTab[req.id]) this.activeTab[req.id] = 'response';
+        if (!this.activeTab[req.id]) this.activeTab[req.id] = req.type === 'ws' ? 'messages' : 'response';
       }
       this.renderList();
     });
@@ -1054,6 +1434,8 @@ const SpotlightPanel = {
   },
 
   _buildDetail(req) {
+    if (req.type === 'ws') return this._buildWsDetail(req);
+
     const detail = document.createElement('div');
     detail.className = 'request-detail';
     detail.style.maxHeight = '400px';
@@ -1122,6 +1504,156 @@ const SpotlightPanel = {
     return detail;
   },
 
+  _buildWsDetail(req) {
+    const detail = document.createElement('div');
+    detail.className = 'request-detail';
+    detail.style.maxHeight = '400px';
+    detail.style.overflow = 'hidden';
+
+    const currentTab = this.activeTab[req.id] || 'messages';
+
+    // Tabs
+    const tabs = document.createElement('div');
+    tabs.className = 'detail-tabs';
+
+    const tabDefs = [
+      { key: 'messages', label: `Messages (${req.wsMessages ? req.wsMessages.length : 0})` },
+      { key: 'info', label: 'Info' }
+    ];
+
+    tabDefs.forEach(t => {
+      const btn = document.createElement('button');
+      btn.className = 'detail-tab' + (currentTab === t.key ? ' active' : '');
+      btn.textContent = t.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.activeTab[req.id] = t.key;
+        this.renderList();
+      });
+      tabs.appendChild(btn);
+    });
+
+    // Spacer
+    const spacer = document.createElement('div');
+    spacer.style.flex = '1';
+    tabs.appendChild(spacer);
+
+    // Close button
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'detail-tab detail-close';
+    closeBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    closeBtn.title = 'Close';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.expanded.delete(req.id);
+      this.renderList();
+    });
+    tabs.appendChild(closeBtn);
+    detail.appendChild(tabs);
+
+    const content = document.createElement('div');
+    content.className = 'detail-content';
+
+    if (currentTab === 'messages') {
+      content.appendChild(this._buildWsMessagesView(req));
+    } else {
+      content.appendChild(this._buildWsInfoView(req));
+    }
+
+    detail.appendChild(content);
+    return detail;
+  },
+
+  _buildWsMessagesView(req) {
+    const container = document.createElement('div');
+    container.className = 'ws-messages';
+
+    const messages = req.wsMessages || [];
+    if (messages.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'detail-empty';
+      empty.textContent = 'No messages yet...';
+      container.appendChild(empty);
+      return container;
+    }
+
+    // Show last 100 messages (most recent)
+    const shown = messages.slice(-100);
+    for (const msg of shown) {
+      const row = document.createElement('div');
+      row.className = 'ws-message-row ws-msg-' + msg.direction;
+
+      const arrow = document.createElement('span');
+      arrow.className = 'ws-msg-arrow';
+      arrow.textContent = msg.direction === 'sent' ? '\u2191' : '\u2193';
+      arrow.title = msg.direction === 'sent' ? 'Sent' : 'Received';
+
+      const dataEl = document.createElement('span');
+      dataEl.className = 'ws-msg-data';
+
+      // Try to detect and format JSON
+      let displayData = msg.data;
+      if (typeof msg.data === 'string' && msg.data.length < 10000) {
+        try {
+          const parsed = JSON.parse(msg.data);
+          displayData = JSON.stringify(parsed, null, 2);
+        } catch { /* not JSON, show as-is */ }
+      }
+      dataEl.textContent = displayData.length > 500 ? displayData.substring(0, 500) + '...' : displayData;
+      dataEl.title = 'Click to copy';
+      dataEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        navigator.clipboard.writeText(msg.data).catch(() => {});
+      });
+
+      const sizeEl = document.createElement('span');
+      sizeEl.className = 'ws-msg-size';
+      sizeEl.textContent = msg.size > 1024 ? (msg.size / 1024).toFixed(1) + 'KB' : msg.size + 'B';
+
+      row.appendChild(arrow);
+      row.appendChild(dataEl);
+      row.appendChild(sizeEl);
+      container.appendChild(row);
+    }
+
+    if (messages.length > 100) {
+      const note = document.createElement('div');
+      note.className = 'ws-msg-truncated';
+      note.textContent = `Showing last 100 of ${messages.length} messages`;
+      container.insertBefore(note, container.firstChild);
+    }
+
+    return container;
+  },
+
+  _buildWsInfoView(req) {
+    const container = document.createElement('div');
+
+    const items = [
+      ['URL', req.url],
+      ['Status', req.statusText || 'Unknown'],
+      ['Protocol', req.wsProtocol || 'N/A'],
+      ['Messages Sent', String(req.wsMsgSentCount || 0)],
+      ['Messages Received', String(req.wsMsgReceivedCount || 0)],
+      ['Duration', req.duration ? (req.duration >= 1000 ? (req.duration / 1000).toFixed(1) + 's' : req.duration + 'ms') : 'Active']
+    ];
+
+    if (req.error) {
+      items.push(['Error', req.error]);
+    }
+
+    const table = document.createElement('table');
+    table.className = 'headers-table';
+    items.forEach(([name, value]) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td class="header-name">${this._escapeHtml(name)}</td><td class="header-value">${this._escapeHtml(value)}</td>`;
+      table.appendChild(tr);
+    });
+
+    container.appendChild(table);
+    return container;
+  },
+
   _buildBodyView(body, req, type) {
     const container = document.createElement('div');
 
@@ -1178,6 +1710,15 @@ const SpotlightPanel = {
         });
       });
       container.appendChild(replayBtn);
+
+      const editBtn = document.createElement('button');
+      editBtn.className = 'btn-copy';
+      editBtn.textContent = 'Edit & Send';
+      editBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._showEditSendPanel(req);
+      });
+      container.appendChild(editBtn);
     }
 
     // Request tab: just Copy if there's a body
@@ -1300,6 +1841,200 @@ const SpotlightPanel = {
     return parts.join(' ');
   },
 
+  _showEditSendPanel(req) {
+    // Remove any existing edit panel
+    const existing = this.panel.querySelector('.edit-send-overlay');
+    if (existing) existing.remove();
+
+    const overlay = document.createElement('div');
+    overlay.className = 'edit-send-overlay diff-overlay';
+
+    // Header
+    const header = document.createElement('div');
+    header.className = 'diff-header';
+    header.innerHTML = '<span class="diff-title">Edit & Send Request</span>';
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'btn-copy';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => overlay.remove());
+    header.appendChild(closeBtn);
+    overlay.appendChild(header);
+
+    const body = document.createElement('div');
+    body.className = 'diff-body';
+
+    // Resolve URL
+    let fullUrl = req.url;
+    try { fullUrl = new URL(req.url, window.location.origin).href; } catch {}
+
+    // Method + URL row
+    const urlRow = document.createElement('div');
+    urlRow.className = 'edit-send-row';
+
+    const methodSelect = document.createElement('select');
+    methodSelect.className = 'edit-send-select';
+    ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'].forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      if (m === req.method) opt.selected = true;
+      methodSelect.appendChild(opt);
+    });
+
+    const urlInput = document.createElement('input');
+    urlInput.className = 'edit-send-input';
+    urlInput.type = 'text';
+    urlInput.value = fullUrl;
+    urlInput.placeholder = 'URL';
+
+    urlRow.appendChild(methodSelect);
+    urlRow.appendChild(urlInput);
+    body.appendChild(urlRow);
+
+    // Headers
+    const headersLabel = document.createElement('div');
+    headersLabel.className = 'edit-send-label';
+    headersLabel.textContent = 'Headers';
+    headersLabel.style.marginTop = '8px';
+    headersLabel.style.marginBottom = '4px';
+    body.appendChild(headersLabel);
+
+    const headersArea = document.createElement('textarea');
+    headersArea.className = 'edit-send-textarea';
+    headersArea.style.minHeight = '50px';
+    headersArea.placeholder = 'Header-Name: value (one per line)';
+    // Pre-fill headers
+    const headerLines = Object.entries(req.requestHeaders || {}).map(([k, v]) => `${k}: ${v}`);
+    headersArea.value = headerLines.join('\n');
+    body.appendChild(headersArea);
+
+    // Body
+    const bodyLabel = document.createElement('div');
+    bodyLabel.className = 'edit-send-label';
+    bodyLabel.textContent = 'Body';
+    bodyLabel.style.marginTop = '8px';
+    bodyLabel.style.marginBottom = '4px';
+    body.appendChild(bodyLabel);
+
+    const bodyArea = document.createElement('textarea');
+    bodyArea.className = 'edit-send-textarea';
+    bodyArea.style.minHeight = '80px';
+    bodyArea.placeholder = 'Request body (JSON, form data, etc.)';
+    // Try to pretty-print JSON body
+    if (req.requestBody && req.requestBody !== '[FormData]' && req.requestBody !== '[Binary data]') {
+      try {
+        bodyArea.value = JSON.stringify(JSON.parse(req.requestBody), null, 2);
+      } catch {
+        bodyArea.value = req.requestBody;
+      }
+    }
+    body.appendChild(bodyArea);
+
+    // Response area (hidden until we get a response)
+    const responseSection = document.createElement('div');
+    responseSection.style.display = 'none';
+
+    const responseLabel = document.createElement('div');
+    responseLabel.className = 'edit-send-label';
+    responseLabel.textContent = 'Response';
+    responseLabel.style.marginTop = '8px';
+    responseLabel.style.marginBottom = '4px';
+    responseSection.appendChild(responseLabel);
+
+    const responseStatus = document.createElement('div');
+    responseStatus.style.marginBottom = '4px';
+    responseSection.appendChild(responseStatus);
+
+    const responseContent = document.createElement('div');
+    responseContent.style.maxHeight = '200px';
+    responseContent.style.overflowY = 'auto';
+    responseSection.appendChild(responseContent);
+    body.appendChild(responseSection);
+
+    // Actions
+    const actions = document.createElement('div');
+    actions.className = 'edit-send-actions';
+    actions.style.marginTop = '10px';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.className = 'btn-send-cancel';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', () => overlay.remove());
+
+    const sendBtn = document.createElement('button');
+    sendBtn.className = 'btn-send';
+    sendBtn.textContent = 'Send';
+
+    sendBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      sendBtn.disabled = true;
+      sendBtn.textContent = 'Sending...';
+
+      // Parse headers from text
+      const headers = {};
+      headersArea.value.split('\n').forEach(line => {
+        const idx = line.indexOf(':');
+        if (idx > 0) {
+          headers[line.substring(0, idx).trim()] = line.substring(idx + 1).trim();
+        }
+      });
+
+      const sendMethod = methodSelect.value;
+      const sendUrl = urlInput.value;
+      const sendBody = bodyArea.value || null;
+
+      const detail = {
+        url: sendUrl,
+        method: sendMethod,
+        headers,
+        body: (['POST', 'PUT', 'PATCH', 'DELETE'].includes(sendMethod) && sendBody) ? sendBody : null
+      };
+
+      // Use the replay mechanism
+      const resultPromise = new Promise((resolve) => {
+        const handler = (ev) => {
+          window.removeEventListener('__spotlight_replay_result__', handler);
+          resolve(ev.detail);
+        };
+        window.addEventListener('__spotlight_replay_result__', handler);
+        setTimeout(() => {
+          window.removeEventListener('__spotlight_replay_result__', handler);
+          resolve(null);
+        }, 30000);
+      });
+
+      window.dispatchEvent(new CustomEvent('__spotlight_replay_inplace__', {
+        detail: JSON.parse(JSON.stringify(detail))
+      }));
+
+      const result = await resultPromise;
+      sendBtn.disabled = false;
+      sendBtn.textContent = 'Send';
+
+      if (result) {
+        responseSection.style.display = '';
+        const statusCode = result.status || 0;
+        const cls = statusCode >= 500 ? 's5xx' : statusCode >= 400 ? 's4xx' : statusCode >= 300 ? 's3xx' : statusCode >= 200 ? 's2xx' : 's0';
+        responseStatus.innerHTML = `<span class="status-badge ${cls}" style="display:inline-block">${statusCode}</span> <span style="color:#999;font-size:13px">${this._escapeHtml(result.statusText || '')} &middot; ${result.duration}ms</span>`;
+
+        // Render response body
+        responseContent.innerHTML = '';
+        responseContent.appendChild(SpotlightJSON.render(result.responseBody));
+      } else {
+        responseSection.style.display = '';
+        responseStatus.innerHTML = '<span class="status-badge error" style="display:inline-block">ERR</span> <span style="color:#999;font-size:13px">Request failed or timed out</span>';
+        responseContent.innerHTML = '';
+      }
+    });
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(sendBtn);
+    body.appendChild(actions);
+
+    overlay.appendChild(body);
+    this.panel.querySelector('.spotlight-requests').appendChild(overlay);
+  },
+
   async _replayRequest(req) {
     // Replay using __spotlight_replay_inplace__ which calls originalFetch
     // (bypasses interception so no duplicate entry is created)
@@ -1343,6 +2078,7 @@ const SpotlightPanel = {
       // Update the existing request data in-place
       const idx = this.requests.findIndex(r => r.id === req.id);
       if (idx !== -1) {
+        delete this.requests[idx]._gqlParsed; // Invalidate GQL cache
         this.requests[idx] = {
           ...this.requests[idx],
           status: result.status,
@@ -1864,7 +2600,7 @@ const SpotlightPanel = {
       log: {
         version: '1.2',
         creator: { name: 'Spotlight', version: '1.0.0' },
-        entries: this.requests.filter(r => !r.pending).map(req => ({
+        entries: this.requests.filter(r => !r.pending && r.type !== 'ws').map(req => ({
           startedDateTime: new Date(performance.timeOrigin + req.startTime).toISOString(),
           time: req.duration,
           request: {
@@ -1944,6 +2680,60 @@ const SpotlightPanel = {
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  },
+
+  /**
+   * Detect if a request is a GraphQL call and extract operation info.
+   * Returns { isGraphQL, operationName, operationType, variables } or null.
+   */
+  _parseGraphQL(req) {
+    if (req.type === 'ws') return null;
+    if (!req.requestBody && req.method !== 'GET') return null;
+    // Cache result on the request object
+    if (req._gqlParsed !== undefined) return req._gqlParsed;
+    // Most GraphQL is POST, but some use GET with query params
+    try {
+      let parsed;
+      if (req.method === 'GET') {
+        const u = new URL(req.url, window.location.origin);
+        const q = u.searchParams.get('query');
+        if (!q) return null;
+        parsed = { query: q, operationName: u.searchParams.get('operationName') || '', variables: u.searchParams.get('variables') || '' };
+      } else {
+        parsed = JSON.parse(req.requestBody);
+      }
+      if (!parsed || typeof parsed.query !== 'string') return null;
+      // Extract operation type and name from the query string
+      const queryStr = parsed.query.trim();
+      let operationType = 'query';
+      let operationName = parsed.operationName || '';
+      // Match: query FooBar, mutation DoThing, subscription OnUpdate
+      const opMatch = queryStr.match(/^\s*(query|mutation|subscription)\s+(\w+)/);
+      if (opMatch) {
+        operationType = opMatch[1];
+        if (!operationName) operationName = opMatch[2];
+      } else if (queryStr.startsWith('mutation')) {
+        operationType = 'mutation';
+      } else if (queryStr.startsWith('subscription')) {
+        operationType = 'subscription';
+      }
+      if (!operationName) {
+        // Try to extract from the query body: first field name
+        const fieldMatch = queryStr.match(/{\s*(\w+)/);
+        if (fieldMatch) operationName = fieldMatch[1];
+      }
+      const result = {
+        isGraphQL: true,
+        operationName: operationName || 'anonymous',
+        operationType,
+        variables: parsed.variables || null
+      };
+      req._gqlParsed = result;
+      return result;
+    } catch {
+      req._gqlParsed = null;
+      return null;
+    }
   },
 
   /**

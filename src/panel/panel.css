@@ -225,6 +225,16 @@
   color: #999;
 }
 
+.spotlight-filters input[type="text"].regex-active {
+  border-color: #8e24aa;
+  box-shadow: 0 0 0 2px rgba(142, 36, 170, 0.1);
+}
+
+.spotlight-filters input[type="text"].regex-invalid {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.1);
+}
+
 .spotlight-filters select {
   width: auto;
   min-width: 68px;
@@ -330,6 +340,8 @@
 .method-badge.delete { background: #fee2e2; color: #dc2626; }
 .method-badge.options { background: #e0f2fe; color: #0369a1; }
 .method-badge.head { background: #f3f4f6; color: #6b7280; }
+.method-badge.ws { background: #fce7f3; color: #be185d; }
+.method-badge.gql { background: #e8daef; color: #8e24aa; }
 
 .request-url {
   flex: 1;
@@ -366,6 +378,7 @@
 .status-badge.s0 { background: #f3f4f6; color: #999; }
 .status-badge.pending { background: #e0f2fe; color: #0369a1; animation: pulse 1.5s infinite; }
 .status-badge.error { background: #fee2e2; color: #dc2626; }
+.status-badge.ws-open { background: #dcfce7; color: #15803d; animation: pulse 2s infinite; }
 
 @keyframes pulse {
   0%, 100% { opacity: 1; }
@@ -782,6 +795,387 @@
   margin-top: 10px;
 }
 
+/* ─── Waterfall Toggle Button ─────────────────────── */
+
+.btn-waterfall {
+  background: none;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  color: #999;
+  width: 30px;
+  height: 30px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.12s, background 0.12s, border-color 0.12s;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.btn-waterfall:hover {
+  color: #1a1a1a;
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.btn-waterfall.active {
+  color: #1d4ed8;
+  border-color: #1d4ed8;
+  background: rgba(29, 78, 216, 0.06);
+}
+
+/* ─── Waterfall View ──────────────────────────────── */
+
+.wf-ruler {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  height: 22px;
+  background: #f5f5f5;
+  border-bottom: 1px solid #e0e0e0;
+  font-size: 10px;
+  color: #999;
+  font-family: 'Fira Code', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+  /* Align with .wf-timeline area */
+  margin-left: 140px;
+  margin-right: 8px;
+}
+
+.wf-ruler-tick {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  user-select: none;
+  border-left: 1px solid #e0e0e0;
+  padding-left: 4px;
+  height: 100%;
+}
+
+.wf-ruler-tick:first-child {
+  transform: translateX(0);
+  border-left: none;
+}
+
+.wf-ruler-tick:last-child {
+  transform: translateX(-100%);
+}
+
+.wf-row {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid #f0f0f0;
+  cursor: pointer;
+  transition: background 0.1s;
+  min-height: 30px;
+}
+
+.wf-row:hover {
+  background: #f5f5f5;
+}
+
+.wf-row.expanded {
+  flex-wrap: wrap;
+}
+
+.wf-row.expanded > .request-detail {
+  width: 100%;
+}
+
+.wf-row.pending {
+  opacity: 0.6;
+}
+
+.wf-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 140px;
+  min-width: 140px;
+  padding: 4px 8px 4px 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.wf-label .method-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  min-width: 32px;
+}
+
+.wf-url {
+  font-size: 12px;
+  font-family: 'Fira Code', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+  color: #555;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.wf-timeline {
+  flex: 1;
+  position: relative;
+  height: 22px;
+  min-width: 0;
+  margin-right: 8px;
+  /* Vertical grid lines */
+  background-image: repeating-linear-gradient(
+    90deg,
+    #f0f0f0 0px,
+    #f0f0f0 1px,
+    transparent 1px,
+    transparent 20%
+  );
+  background-size: 20% 100%;
+}
+
+.wf-bar {
+  position: absolute;
+  top: 3px;
+  height: 16px;
+  border-radius: 3px;
+  min-width: 2px;
+  transition: opacity 0.1s;
+}
+
+.wf-bar:hover {
+  opacity: 0.85;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+
+/* Status colors */
+.wf-bar.wf-2xx { background: #22c55e; }
+.wf-bar.wf-3xx { background: #eab308; }
+.wf-bar.wf-4xx { background: #f97316; }
+.wf-bar.wf-5xx { background: #dc2626; }
+.wf-bar.wf-error { background: #dc2626; }
+.wf-bar.wf-ws { background: #ec4899; }
+.wf-bar.wf-pending {
+  background: #60a5fa;
+  animation: wf-pulse 1.5s infinite;
+}
+
+@keyframes wf-pulse {
+  0%, 100% { opacity: 0.8; }
+  50% { opacity: 0.4; }
+}
+
+.wf-duration {
+  position: absolute;
+  right: -4px;
+  top: 50%;
+  transform: translate(100%, -50%);
+  font-size: 10px;
+  color: #999;
+  font-family: 'Fira Code', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+  white-space: nowrap;
+  pointer-events: none;
+  display: none; /* hide by default; shown only if space allows */
+}
+
+/* ─── GraphQL ─────────────────────────────────────── */
+
+.gql-op-type {
+  color: #8e24aa;
+  font-weight: 600;
+  font-size: 12px;
+  text-transform: lowercase;
+}
+
+.gql-op-name {
+  color: #1a1a1a;
+  font-weight: 600;
+}
+
+/* ─── Edit & Send Panel ──────────────────────────── */
+
+.edit-send-panel {
+  padding: 10px 14px;
+  background: #fafafa;
+  border-top: 1px solid #e0e0e0;
+}
+
+.edit-send-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+  align-items: center;
+}
+
+.edit-send-row:last-child {
+  margin-bottom: 0;
+}
+
+.edit-send-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #999;
+  letter-spacing: 0.5px;
+  min-width: 56px;
+  flex-shrink: 0;
+}
+
+.edit-send-input {
+  flex: 1;
+  background: #fff;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  color: #1a1a1a;
+  font-size: 13px;
+  padding: 6px 10px;
+  font-family: 'Fira Code', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+  outline: none;
+  transition: border-color 0.12s;
+}
+
+.edit-send-input:focus {
+  border-color: #999;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.06);
+}
+
+.edit-send-select {
+  background: #fff;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  color: #1a1a1a;
+  font-size: 13px;
+  padding: 6px 10px;
+  font-family: inherit;
+  outline: none;
+  cursor: pointer;
+}
+
+.edit-send-textarea {
+  flex: 1;
+  background: #fff;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  color: #1a1a1a;
+  font-size: 13px;
+  padding: 6px 10px;
+  font-family: 'Fira Code', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+  outline: none;
+  resize: vertical;
+  min-height: 60px;
+  max-height: 200px;
+  transition: border-color 0.12s;
+}
+
+.edit-send-textarea:focus {
+  border-color: #999;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.06);
+}
+
+.edit-send-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn-send {
+  background: #1a1a1a;
+  border: 1px solid #1a1a1a;
+  border-radius: 6px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 16px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.12s;
+}
+
+.btn-send:hover {
+  background: #333;
+}
+
+.btn-send:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-send-cancel {
+  background: #f5f5f5;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  color: #555;
+  font-size: 13px;
+  padding: 6px 16px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.12s;
+}
+
+.btn-send-cancel:hover {
+  background: #eee;
+  color: #1a1a1a;
+}
+
+/* ─── WebSocket Messages ──────────────────────────── */
+
+.ws-messages {
+  font-family: 'Fira Code', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+  font-size: 13px;
+}
+
+.ws-message-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.ws-msg-arrow {
+  flex-shrink: 0;
+  width: 18px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.ws-msg-sent .ws-msg-arrow {
+  color: #15803d;
+}
+
+.ws-msg-received .ws-msg-arrow {
+  color: #1d4ed8;
+}
+
+.ws-msg-data {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #555;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.ws-msg-data:hover {
+  color: #1a1a1a;
+}
+
+.ws-msg-size {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #999;
+  min-width: 48px;
+  text-align: right;
+  line-height: 1.4;
+}
+
+.ws-msg-truncated {
+  text-align: center;
+  color: #999;
+  font-size: 12px;
+  padding: 4px 0 8px;
+  border-bottom: 1px solid #e0e0e0;
+}
+
 /* ─── Responsive ───────────────────────────────────── */
 
 @media (max-width: 600px) {
@@ -892,6 +1286,16 @@
   color: #666;
 }
 
+.spotlight-panel.dark .spotlight-filters input[type="text"].regex-active {
+  border-color: #ce93d8;
+  box-shadow: 0 0 0 2px rgba(206, 147, 216, 0.15);
+}
+
+.spotlight-panel.dark .spotlight-filters input[type="text"].regex-invalid {
+  border-color: #f87171;
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.15);
+}
+
 
 .spotlight-panel.dark .filter-count {
   color: #666;
@@ -964,6 +1368,7 @@
 .spotlight-panel.dark .status-badge.s0 { background: #2d2d2d; color: #666; }
 .spotlight-panel.dark .status-badge.pending { background: #1e3a5f; color: #60a5fa; }
 .spotlight-panel.dark .status-badge.error { background: #3b1515; color: #f87171; }
+.spotlight-panel.dark .status-badge.ws-open { background: #14352a; color: #34d399; }
 .spotlight-panel.dark .status-badge.s2xx { background: #14352a; color: #34d399; }
 .spotlight-panel.dark .status-badge.s3xx { background: #3b2f0f; color: #fbbf24; }
 .spotlight-panel.dark .status-badge.s4xx { background: #3b1f0f; color: #fb923c; }
@@ -977,6 +1382,8 @@
 .spotlight-panel.dark .method-badge.delete { background: #3b1515; color: #f87171; }
 .spotlight-panel.dark .method-badge.options { background: #0c3547; color: #38bdf8; }
 .spotlight-panel.dark .method-badge.head { background: #2d2d2d; color: #999; }
+.spotlight-panel.dark .method-badge.ws { background: #4a1942; color: #f472b6; }
+.spotlight-panel.dark .method-badge.gql { background: #3d1a5c; color: #ce93d8; }
 
 /* Detail view */
 .spotlight-panel.dark .detail-tabs {
@@ -1738,4 +2145,154 @@
 
 .spotlight-panel.dark .diff-action-label strong {
   color: #e0e0e0;
+}
+
+/* Waterfall dark mode */
+.spotlight-panel.dark .btn-waterfall {
+  border-color: #3a3a3a;
+  color: #666;
+}
+
+.spotlight-panel.dark .btn-waterfall:hover {
+  color: #e0e0e0;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.spotlight-panel.dark .btn-waterfall.active {
+  color: #60a5fa;
+  border-color: #60a5fa;
+  background: rgba(96, 165, 250, 0.1);
+}
+
+.spotlight-panel.dark .wf-ruler {
+  background: #252525;
+  border-bottom-color: #3a3a3a;
+  color: #666;
+}
+
+.spotlight-panel.dark .wf-ruler-tick {
+  border-left-color: #3a3a3a;
+}
+
+.spotlight-panel.dark .wf-row {
+  border-bottom-color: #2d2d2d;
+}
+
+.spotlight-panel.dark .wf-row:hover {
+  background: #252525;
+}
+
+.spotlight-panel.dark .wf-url {
+  color: #aaa;
+}
+
+.spotlight-panel.dark .wf-timeline {
+  background-image: repeating-linear-gradient(
+    90deg,
+    #2d2d2d 0px,
+    #2d2d2d 1px,
+    transparent 1px,
+    transparent 20%
+  );
+}
+
+.spotlight-panel.dark .wf-bar.wf-2xx { background: #4ade80; }
+.spotlight-panel.dark .wf-bar.wf-3xx { background: #fbbf24; }
+.spotlight-panel.dark .wf-bar.wf-4xx { background: #fb923c; }
+.spotlight-panel.dark .wf-bar.wf-5xx { background: #f87171; }
+.spotlight-panel.dark .wf-bar.wf-error { background: #f87171; }
+.spotlight-panel.dark .wf-bar.wf-ws { background: #f472b6; }
+.spotlight-panel.dark .wf-bar.wf-pending { background: #60a5fa; }
+
+.spotlight-panel.dark .wf-duration {
+  color: #666;
+}
+
+/* GraphQL dark mode */
+.spotlight-panel.dark .gql-op-type {
+  color: #ce93d8;
+}
+
+.spotlight-panel.dark .gql-op-name {
+  color: #e0e0e0;
+}
+
+/* Edit & Send dark mode */
+.spotlight-panel.dark .edit-send-panel {
+  background: #252525;
+  border-top-color: #3a3a3a;
+}
+
+.spotlight-panel.dark .edit-send-input,
+.spotlight-panel.dark .edit-send-textarea {
+  background: #1e1e1e;
+  border-color: #3a3a3a;
+  color: #e0e0e0;
+}
+
+.spotlight-panel.dark .edit-send-input:focus,
+.spotlight-panel.dark .edit-send-textarea:focus {
+  border-color: #666;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.06);
+}
+
+.spotlight-panel.dark .edit-send-select {
+  background: #1e1e1e;
+  border-color: #3a3a3a;
+  color: #e0e0e0;
+}
+
+.spotlight-panel.dark .edit-send-label {
+  color: #666;
+}
+
+.spotlight-panel.dark .btn-send {
+  background: #e0e0e0;
+  border-color: #e0e0e0;
+  color: #1e1e1e;
+}
+
+.spotlight-panel.dark .btn-send:hover {
+  background: #ccc;
+}
+
+.spotlight-panel.dark .btn-send-cancel {
+  background: #2d2d2d;
+  border-color: #3a3a3a;
+  color: #aaa;
+}
+
+.spotlight-panel.dark .btn-send-cancel:hover {
+  background: #3a3a3a;
+  color: #e0e0e0;
+}
+
+/* WebSocket dark mode */
+.spotlight-panel.dark .ws-message-row {
+  border-bottom-color: #333;
+}
+
+.spotlight-panel.dark .ws-msg-sent .ws-msg-arrow {
+  color: #34d399;
+}
+
+.spotlight-panel.dark .ws-msg-received .ws-msg-arrow {
+  color: #60a5fa;
+}
+
+.spotlight-panel.dark .ws-msg-data {
+  color: #aaa;
+}
+
+.spotlight-panel.dark .ws-msg-data:hover {
+  color: #e0e0e0;
+}
+
+.spotlight-panel.dark .ws-msg-size {
+  color: #666;
+}
+
+.spotlight-panel.dark .ws-msg-truncated {
+  color: #666;
+  border-bottom-color: #3a3a3a;
 }

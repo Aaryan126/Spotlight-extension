@@ -63,7 +63,20 @@
           }
         });
 
-        // ─── 3c. Listen for storage data from interceptor ───────
+        // ─── 3c. Listen for WebSocket events ─────────────────
+        window.addEventListener('__spotlight_ws__', (e) => {
+          if (e.detail) {
+            SpotlightPanel.addWebSocket(e.detail);
+          }
+        });
+
+        window.addEventListener('__spotlight_ws_message__', (e) => {
+          if (e.detail) {
+            SpotlightPanel.addWebSocketMessage(e.detail);
+          }
+        });
+
+        // ─── 3d. Listen for storage data from interceptor ───────
         window.addEventListener('__spotlight_storage_data__', (e) => {
           if (e.detail) {
             SpotlightPanel._handleStorageData(e.detail);

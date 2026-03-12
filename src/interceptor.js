@@ -441,6 +441,160 @@
     } catch { /* never interfere */ }
   });
 
+  // ─── Patch WebSocket ──────────────────────────────────────────────
+
+  const OriginalWebSocket = window.WebSocket;
+
+  let wsCounter = 0;
+
+  function generateWsId() {
+    return 'ws_' + (++wsCounter) + '_' + Date.now();
+  }
+
+  function dispatchWs(data) {
+    try {
+      window.dispatchEvent(new CustomEvent('__spotlight_ws__', {
+        detail: JSON.parse(JSON.stringify(data))
+      }));
+    } catch { /* ignore */ }
+  }
+
+  function dispatchWsMessage(data) {
+    try {
+      window.dispatchEvent(new CustomEvent('__spotlight_ws_message__', {
+        detail: JSON.parse(JSON.stringify(data))
+      }));
+    } catch { /* ignore */ }
+  }
+
+  window.WebSocket = function (url, protocols) {
+    const wsId = generateWsId();
+    const startTime = performance.now();
+    const wsUrl = String(url);
+
+    // Create the real WebSocket
+    const ws = protocols !== undefined
+      ? new OriginalWebSocket(url, protocols)
+      : new OriginalWebSocket(url);
+
+    // Dispatch "connecting" event
+    dispatchWs({
+      id: wsId,
+      type: 'ws',
+      url: wsUrl,
+      readyState: 0,
+      startTime,
+      event: 'connecting',
+      protocols: protocols ? (Array.isArray(protocols) ? protocols : [protocols]) : []
+    });
+
+    ws.addEventListener('open', () => {
+      dispatchWs({
+        id: wsId,
+        type: 'ws',
+        url: wsUrl,
+        readyState: 1,
+        startTime,
+        event: 'open',
+        protocol: ws.protocol || ''
+      });
+    });
+
+    ws.addEventListener('close', (e) => {
+      dispatchWs({
+        id: wsId,
+        type: 'ws',
+        url: wsUrl,
+        readyState: 3,
+        startTime,
+        duration: Math.round(performance.now() - startTime),
+        event: 'close',
+        code: e.code,
+        reason: e.reason || '',
+        wasClean: e.wasClean
+      });
+    });
+
+    ws.addEventListener('error', () => {
+      dispatchWs({
+        id: wsId,
+        type: 'ws',
+        url: wsUrl,
+        readyState: ws.readyState,
+        startTime,
+        event: 'error'
+      });
+    });
+
+    ws.addEventListener('message', (e) => {
+      let msgData = '';
+      if (typeof e.data === 'string') {
+        msgData = e.data.length > MAX_BODY_SIZE
+          ? e.data.substring(0, MAX_BODY_SIZE) + '\n\n--- Truncated at 100KB ---'
+          : e.data;
+      } else if (e.data instanceof Blob) {
+        msgData = `[Blob: ${e.data.size} bytes]`;
+      } else if (e.data instanceof ArrayBuffer) {
+        msgData = `[ArrayBuffer: ${e.data.byteLength} bytes]`;
+      } else {
+        msgData = '[Unknown data type]';
+      }
+
+      dispatchWsMessage({
+        wsId,
+        direction: 'received',
+        data: msgData,
+        timestamp: performance.now(),
+        size: typeof e.data === 'string' ? e.data.length : (e.data?.size || e.data?.byteLength || 0)
+      });
+    });
+
+    // Patch send to intercept outgoing messages
+    const originalSend = ws.send.bind(ws);
+    ws.send = function (data) {
+      let msgData = '';
+      let size = 0;
+      if (typeof data === 'string') {
+        size = data.length;
+        msgData = data.length > MAX_BODY_SIZE
+          ? data.substring(0, MAX_BODY_SIZE) + '\n\n--- Truncated at 100KB ---'
+          : data;
+      } else if (data instanceof Blob) {
+        size = data.size;
+        msgData = `[Blob: ${data.size} bytes]`;
+      } else if (data instanceof ArrayBuffer) {
+        size = data.byteLength;
+        msgData = `[ArrayBuffer: ${data.byteLength} bytes]`;
+      } else if (ArrayBuffer.isView(data)) {
+        size = data.byteLength;
+        msgData = `[${data.constructor.name}: ${data.byteLength} bytes]`;
+      } else {
+        msgData = '[Unknown data type]';
+      }
+
+      dispatchWsMessage({
+        wsId,
+        direction: 'sent',
+        data: msgData,
+        timestamp: performance.now(),
+        size
+      });
+
+      return originalSend(data);
+    };
+
+    return ws;
+  };
+
+  // Copy static properties and prototype
+  window.WebSocket.CONNECTING = 0;
+  window.WebSocket.OPEN = 1;
+  window.WebSocket.CLOSING = 2;
+  window.WebSocket.CLOSED = 3;
+  window.WebSocket.prototype = OriginalWebSocket.prototype;
+  window.WebSocket.toString = () => 'function WebSocket() { [native code] }';
+  Object.defineProperty(window.WebSocket, 'name', { value: 'WebSocket' });
+
   // ─── Listen for in-place replay requests ─────────────────────────
 
   window.addEventListener('__spotlight_replay_inplace__', async (event) => {

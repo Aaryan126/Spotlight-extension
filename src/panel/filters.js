@@ -10,11 +10,40 @@ const SpotlightFilters = {
     search: ''
   },
 
+  _searchRegex: null,
+  _searchRegexSource: null,
+
   /**
    * Update a filter value.
    */
   set(key, value) {
     this.state[key] = value;
+    if (key === 'search') {
+      this._searchRegex = null;
+      this._searchRegexSource = null;
+      if (value) {
+        // Detect /pattern/flags syntax
+        const m = value.match(/^\/(.+)\/([gimsuy]*)$/);
+        if (m) {
+          try {
+            this._searchRegex = new RegExp(m[1], m[2] || undefined);
+            this._searchRegexSource = value;
+          } catch { /* invalid regex — fall back to plain text */ }
+        }
+      }
+    }
+  },
+
+  /**
+   * Test if a haystack string matches the current search.
+   * Supports plain text (case-insensitive) and /regex/flags syntax.
+   */
+  searchMatches(haystack) {
+    if (!this.state.search) return true;
+    if (this._searchRegex) {
+      return this._searchRegex.test(haystack);
+    }
+    return haystack.toLowerCase().includes(this.state.search.toLowerCase());
   },
 
   /**
@@ -24,12 +53,18 @@ const SpotlightFilters = {
    */
   matches(req) {
     // Method filter
-    if (this.state.method !== 'ALL' && req.method !== this.state.method) {
-      return false;
+    if (this.state.method !== 'ALL') {
+      if (this.state.method === 'WS') { if (req.type !== 'ws') return false; }
+      else if (this.state.method === 'GQL') {
+        // GQL detection: request body has a 'query' field
+        if (!req.requestBody) return false;
+        try { const p = JSON.parse(req.requestBody); if (typeof p.query !== 'string') return false; } catch { return false; }
+      }
+      else if (req.method !== this.state.method) return false;
     }
 
-    // Status filter
-    if (this.state.status !== 'ALL') {
+    // Status filter (skip for WS)
+    if (this.state.status !== 'ALL' && req.type !== 'ws') {
       const s = req.status;
       switch (this.state.status) {
         case '2xx': if (s < 200 || s > 299) return false; break;
@@ -42,14 +77,13 @@ const SpotlightFilters = {
 
     // Search filter (URL, request body, response body)
     if (this.state.search) {
-      const q = this.state.search.toLowerCase();
       const haystack = [
         req.url,
         req.requestBody,
         req.responseBody
-      ].filter(Boolean).join(' ').toLowerCase();
+      ].filter(Boolean).join(' ');
 
-      if (!haystack.includes(q)) return false;
+      if (!this.searchMatches(haystack)) return false;
     }
 
     return true;
@@ -62,5 +96,19 @@ const SpotlightFilters = {
    */
   apply(requests) {
     return requests.filter(req => this.matches(req));
+  },
+
+  /**
+   * Test if a haystack matches an arbitrary search string.
+   * Supports plain text (case-insensitive) and /regex/flags syntax.
+   * Use this for non-network searches (console, etc.).
+   */
+  testSearch(searchStr, haystack) {
+    if (!searchStr) return true;
+    const m = searchStr.match(/^\/(.+)\/([gimsuy]*)$/);
+    if (m) {
+      try { return new RegExp(m[1], m[2] || undefined).test(haystack); } catch { /* invalid regex */ }
+    }
+    return haystack.toLowerCase().includes(searchStr.toLowerCase());
   }
 };
