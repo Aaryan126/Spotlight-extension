@@ -64,62 +64,13 @@ body {
   color: #fff;
 }
 
-.setting-label {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  text-transform: uppercase;
-  color: #999;
-  margin-bottom: 8px;
-  letter-spacing: 0.3px;
-}
-
-.slider-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.slider-row input[type="range"] {
-  flex: 1;
-  -webkit-appearance: none;
-  appearance: none;
-  height: 4px;
-  background: #e0e0e0;
-  border-radius: 2px;
-  outline: none;
-}
-
-.slider-row input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #1a1a1a;
-  cursor: pointer;
-}
-
-.slider-value {
-  font-size: 13px;
-  color: #555;
-  min-width: 40px;
-  text-align: right;
-  font-family: 'SF Mono', 'Consolas', monospace;
-}
-
 .popup-footer {
   display: flex;
-  justify-content: space-between;
+  justify-content: center;
   align-items: center;
   margin-top: 18px;
   padding-top: 14px;
   border-top: 1px solid #e0e0e0;
-}
-
-.version {
-  font-size: 11px;
-  color: #999;
 }
 
 .shortcut {
@@ -162,28 +113,8 @@ body.dark .toggle-btn.active {
   color: #1e1e1e;
 }
 
-body.dark .setting-label {
-  color: #666;
-}
-
-body.dark .slider-row input[type="range"] {
-  background: #3a3a3a;
-}
-
-body.dark .slider-row input[type="range"]::-webkit-slider-thumb {
-  background: #e0e0e0;
-}
-
-body.dark .slider-value {
-  color: #aaa;
-}
-
 body.dark .popup-footer {
   border-top-color: #3a3a3a;
-}
-
-body.dark .version {
-  color: #666;
 }
 
 body.dark .shortcut {

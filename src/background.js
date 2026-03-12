@@ -21,24 +21,26 @@ function updateBadge(tabId) {
   chrome.action.setBadgeBackgroundColor({ color: '#1a1a1a', tabId }).catch(() => {});
 }
 
-// Listen for messages from content scripts
+// Listen for messages from content scripts and popup
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  const tabId = sender.tab?.id;
-  if (!tabId) return;
+  const tabId = sender.tab?.id || message.tabId;
 
   switch (message.type) {
     case 'spotlight:request_count': {
+      if (!tabId) return;
       const state = getTabState(tabId);
       state.count = message.count || 0;
       updateBadge(tabId);
       break;
     }
     case 'spotlight:get_state': {
+      if (!tabId) { sendResponse({ visible: true }); return true; }
       const state = getTabState(tabId);
       sendResponse({ visible: state.visible });
-      return true; // async response
+      return true;
     }
     case 'spotlight:toggle': {
+      if (!tabId) { sendResponse({ visible: true }); return true; }
       const state = getTabState(tabId);
       state.visible = !state.visible;
       sendResponse({ visible: state.visible });

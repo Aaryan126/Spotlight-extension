@@ -764,9 +764,13 @@ const SpotlightPanel = {
 
     // Update existing row in-place
     if (this.activeView === 'network') {
-      const existingRow = this.requestList.querySelector(`[data-id="${data.id}"]`);
-      if (existingRow) {
-        existingRow.replaceWith(this._buildRow(conn));
+      if (this.waterfallMode) {
+        this._scheduleWaterfallRender();
+      } else {
+        const existingRow = this.requestList.querySelector(`[data-id="${data.id}"]`);
+        if (existingRow) {
+          existingRow.replaceWith(this._buildRow(conn));
+        }
       }
     }
 
@@ -975,15 +979,14 @@ const SpotlightPanel = {
 
   _renderWaterfallView(filtered) {
     // Compute time metrics
-    const completedReqs = filtered.filter(r => !r.pending && r.startTime > 0);
-    const pendingReqs = filtered.filter(r => r.pending);
     const now = performance.now();
 
     let minStart = Infinity;
     let maxEnd = 0;
     for (const r of filtered) {
       if (r.startTime > 0 && r.startTime < minStart) minStart = r.startTime;
-      const end = r.pending ? now : (r.startTime + r.duration);
+      const isActive = r.pending || (r.type === 'ws' && r.wsReadyState === 1);
+      const end = isActive ? now : (r.startTime + r.duration);
       if (end > maxEnd) maxEnd = end;
     }
     if (minStart === Infinity) minStart = 0;
@@ -1016,7 +1019,8 @@ const SpotlightPanel = {
 
   _buildWaterfallRow(req, minStart, totalDuration, now) {
     const row = document.createElement('div');
-    row.className = 'wf-row' + (req.pending ? ' pending' : '') + (req.error ? ' error' : '');
+    const isRowActive = req.pending || (req.type === 'ws' && req.wsReadyState === 1);
+    row.className = 'wf-row' + (isRowActive ? ' pending' : '') + (req.error ? ' error' : '');
     row.dataset.id = req.id;
 
     // Left side: method + URL label
@@ -1038,15 +1042,12 @@ const SpotlightPanel = {
     urlText.className = 'wf-url';
     if (gql) {
       urlText.textContent = gql.operationName;
+      urlText.title = req.url;
     } else {
-      try {
-        const u = new URL(req.url, window.location.origin);
-        urlText.textContent = u.pathname + u.search;
-      } catch {
-        urlText.textContent = req.url;
-      }
+      const fmt = this._formatUrl(req.url, { compact: true });
+      urlText.innerHTML = fmt.html;
+      urlText.title = fmt.title;
     }
-    urlText.title = req.url;
     label.appendChild(urlText);
 
     row.appendChild(label);
@@ -1057,7 +1058,8 @@ const SpotlightPanel = {
 
     const bar = document.createElement('div');
     const offsetStart = (req.startTime > 0 ? req.startTime : minStart) - minStart;
-    const duration = req.pending ? (now - req.startTime) : req.duration;
+    const isActive = req.pending || (req.type === 'ws' && req.wsReadyState === 1);
+    const duration = isActive ? (now - req.startTime) : req.duration;
     const leftPct = (offsetStart / totalDuration * 100);
     const widthPct = (duration / totalDuration * 100);
 
@@ -1066,9 +1068,9 @@ const SpotlightPanel = {
     bar.style.width = Math.max(widthPct, 0.5) + '%'; // min 0.5% so tiny requests are visible
 
     // Color by status
-    if (req.pending) {
-      bar.classList.add('wf-pending');
-    } else if (req.error) {
+    if (isActive) {
+      bar.classList.add(req.type === 'ws' ? 'wf-ws' : 'wf-pending');
+    } else if (req.error || req.status === 0) {
       bar.classList.add('wf-error');
     } else if (req.type === 'ws') {
       bar.classList.add('wf-ws');
@@ -1077,18 +1079,20 @@ const SpotlightPanel = {
       if (s >= 500) bar.classList.add('wf-5xx');
       else if (s >= 400) bar.classList.add('wf-4xx');
       else if (s >= 300) bar.classList.add('wf-3xx');
-      else bar.classList.add('wf-2xx');
+      else if (s >= 200) bar.classList.add('wf-2xx');
+      else bar.classList.add('wf-error');
     }
 
     // Duration tooltip
-    bar.title = `${req.method} ${req.url}\n${req.pending ? 'Pending...' : duration + 'ms'} | Status: ${req.status || 'N/A'}`;
+    const tooltipDuration = isActive ? Math.round(now - req.startTime) + 'ms (active)' : req.duration + 'ms';
+    bar.title = `${req.method} ${req.url}\n${tooltipDuration} | Status: ${req.status || 'N/A'}`;
 
     timeline.appendChild(bar);
 
     // Duration text
     const durEl = document.createElement('span');
     durEl.className = 'wf-duration';
-    if (!req.pending) {
+    if (!isActive && req.duration > 0) {
       durEl.textContent = req.duration >= 1000 ? (req.duration / 1000).toFixed(1) + 's' : req.duration + 'ms';
     }
     timeline.appendChild(durEl);
@@ -1338,19 +1342,27 @@ const SpotlightPanel = {
     // URL
     const urlEl = document.createElement('span');
     urlEl.className = 'request-url';
+    let fullUrlForCopy = req.url;
     if (gql) {
       const typeLabel = gql.operationType === 'mutation' ? 'mutation' : gql.operationType === 'subscription' ? 'subscription' : 'query';
       urlEl.innerHTML = `<span class="gql-op-type">${typeLabel}</span> <span class="gql-op-name">${this._escapeHtml(gql.operationName)}</span>`;
       urlEl.title = `${typeLabel} ${gql.operationName}\n${req.url}`;
     } else {
-      try {
-        const u = new URL(req.url, window.location.origin);
-        urlEl.innerHTML = `<span class="url-domain">${this._escapeHtml(u.host)}</span><span class="url-path">${this._escapeHtml(u.pathname + u.search)}</span>`;
-      } catch {
-        urlEl.textContent = req.url;
-      }
-      urlEl.title = req.url;
+      const fmt = this._formatUrl(req.url);
+      urlEl.innerHTML = fmt.html;
+      urlEl.title = fmt.title;
+      fullUrlForCopy = fmt.fullUrl;
     }
+
+    // Click-to-copy URL
+    urlEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigator.clipboard.writeText(fullUrlForCopy).then(() => {
+        urlEl.classList.add('url-copied');
+        setTimeout(() => urlEl.classList.remove('url-copied'), 600);
+      }).catch(() => {});
+    });
+    urlEl.style.cursor = 'pointer';
 
     // Status badge
     const status = document.createElement('span');
@@ -1412,8 +1424,9 @@ const SpotlightPanel = {
     summary.appendChild(duration);
 
     summary.addEventListener('click', (e) => {
-      // Don't toggle expand when clicking the star
+      // Don't toggle expand when clicking the star or URL (copy action)
       if (e.target.closest('.request-star')) return;
+      if (e.target.closest('.request-url')) return;
       if (this.expanded.has(req.id)) {
         this.expanded.delete(req.id);
       } else {
@@ -2680,6 +2693,116 @@ const SpotlightPanel = {
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  },
+
+  /**
+   * Common API path prefixes to strip (noise in the list view).
+   */
+  _apiPrefixRe: /^\/(?:api\/)?v\d+\//,
+
+  /**
+   * Format a URL for smart display.
+   * Returns { html, title, fullUrl } where:
+   *   html   – inner HTML for the URL element
+   *   title  – formatted tooltip string
+   *   fullUrl – the complete URL string (for copy)
+   *
+   * @param {string} rawUrl - The request URL
+   * @param {object} [opts] - Options
+   * @param {boolean} [opts.compact] - If true, hide domain entirely (for waterfall)
+   */
+  _formatUrl(rawUrl, opts) {
+    const compact = opts && opts.compact;
+    let fullUrl = rawUrl;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl, window.location.origin);
+      fullUrl = parsed.href;
+    } catch {
+      return { html: this._escapeHtml(rawUrl), title: rawUrl, fullUrl: rawUrl };
+    }
+
+    const sameOrigin = parsed.origin === window.location.origin;
+    const pathname = parsed.pathname;
+    const searchParams = parsed.searchParams;
+    const paramCount = Array.from(searchParams).length;
+
+    // Strip common API prefixes for cleaner display
+    let displayPath = pathname;
+    const prefixMatch = displayPath.match(this._apiPrefixRe);
+    const strippedPrefix = prefixMatch ? prefixMatch[0] : null;
+    if (strippedPrefix) {
+      displayPath = '/' + displayPath.slice(strippedPrefix.length);
+    }
+
+    // Split into segments, pick the last 2-3 meaningful ones
+    const segments = displayPath.split('/').filter(Boolean);
+    let showSegments;
+    let truncated = false;
+
+    if (segments.length <= 3) {
+      showSegments = segments;
+    } else {
+      showSegments = segments.slice(-3);
+      truncated = true;
+    }
+
+    const shortPath = (truncated ? '\u2026/' : '/') + showSegments.join('/');
+
+    // Find the last non-ID segment to emphasize (the "endpoint" name)
+    // IDs are: UUIDs, pure numbers, hex strings > 8 chars, base64-ish strings > 16 chars
+    const isId = (s) => /^[0-9]+$/.test(s) || /^[0-9a-f]{8,}$/i.test(s) || /^[A-Za-z0-9_-]{16,}$/.test(s);
+
+    let endpointIdx = -1;
+    for (let i = showSegments.length - 1; i >= 0; i--) {
+      if (!isId(showSegments[i])) { endpointIdx = i; break; }
+    }
+
+    // Build HTML
+    let html = '';
+
+    // Domain (only in non-compact mode)
+    if (!compact) {
+      if (sameOrigin) {
+        // Same origin — skip domain, show more path
+      } else {
+        html += `<span class="url-domain">${this._escapeHtml(parsed.host)}</span>`;
+      }
+    }
+
+    // Path segments with endpoint emphasis
+    const pathParts = [];
+    if (truncated) pathParts.push('<span class="url-ellipsis">\u2026/</span>');
+    else if (!compact || !sameOrigin) pathParts.push('');
+
+    for (let i = 0; i < showSegments.length; i++) {
+      const seg = this._escapeHtml(showSegments[i]);
+      if (i === endpointIdx) {
+        pathParts.push(`<span class="url-endpoint">${seg}</span>`);
+      } else {
+        pathParts.push(seg);
+      }
+    }
+
+    html += `<span class="url-path">${pathParts.join('/')}</span>`;
+
+    // Query param count badge
+    if (paramCount > 0) {
+      html += `<span class="url-query-count">?${paramCount}</span>`;
+    }
+
+    // Build rich tooltip
+    const titleLines = [];
+    if (!sameOrigin) titleLines.push(parsed.host);
+    titleLines.push(parsed.pathname);
+    if (paramCount > 0) {
+      searchParams.forEach((v, k) => {
+        titleLines.push(`  ${k} = ${v}`);
+      });
+    }
+    const title = titleLines.join('\n');
+
+    return { html, title, fullUrl };
   },
 
   /**
