@@ -32,6 +32,49 @@
 
   // ─── 2. Initialize panel once body is ready ───────────────────────
 
+  function showOnboardingToast(shadow) {
+    const toast = document.createElement('div');
+    toast.setAttribute('style', [
+      'position: fixed',
+      'bottom: 24px',
+      'right: 24px',
+      'background: #1a1a1a',
+      'color: #fff',
+      'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      'font-size: 13px',
+      'padding: 12px 18px',
+      'border-radius: 10px',
+      'box-shadow: 0 4px 20px rgba(0,0,0,0.25)',
+      'z-index: 2147483647',
+      'pointer-events: auto',
+      'opacity: 0',
+      'transform: translateY(10px)',
+      'transition: opacity 0.3s ease, transform 0.3s ease',
+      'max-width: 320px',
+      'line-height: 1.5'
+    ].join(';'));
+    toast.innerHTML = `
+      <div style="font-weight:600;margin-bottom:4px;">Spotlight is ready</div>
+      <div style="color:#aaa;">Click the extension icon or press <kbd style="background:#333;padding:1px 5px;border-radius:3px;font-size:12px;">Ctrl+Shift+Q</kbd> to start monitoring.</div>
+    `;
+    shadow.appendChild(toast);
+
+    // Animate in
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        toast.style.opacity = '1';
+        toast.style.transform = 'translateY(0)';
+      });
+    });
+
+    // Auto-dismiss after 5 seconds
+    setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateY(10px)';
+      setTimeout(() => toast.remove(), 300);
+    }, 5000);
+  }
+
   function onBodyReady() {
     // Create Shadow DOM host
     const host = document.createElement('div');
@@ -46,7 +89,7 @@
     fetch(cssUrl)
       .then(r => r.text())
       .then(cssText => {
-        // Initialize the panel
+        // Initialize the panel (starts hidden by default)
         SpotlightPanel.init(shadow, cssText);
 
         // ─── 3. Listen for intercepted requests ──────────────────
@@ -93,11 +136,20 @@
           }
         });
 
-        // Check initial visibility state
+        // Check initial visibility state (default is hidden)
         try {
           chrome.runtime?.sendMessage({ type: 'spotlight:get_state' }, (response) => {
-            if (response && response.visible === false) {
-              SpotlightPanel.setVisibility(false);
+            if (response && response.visible) {
+              SpotlightPanel.setVisibility(true);
+            }
+          });
+        } catch { /* ignore */ }
+
+        // Show onboarding toast on first install (only once)
+        try {
+          chrome.runtime?.sendMessage({ type: 'spotlight:check_onboarding' }, (response) => {
+            if (response && response.showOnboarding) {
+              showOnboardingToast(shadow);
             }
           });
         } catch { /* ignore */ }

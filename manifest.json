@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Spotlight — Live API Monitor",
+  "name": "Spotlight — API Monitor & Debugger",
   "version": "1.0.0",
   "description": "Real-time floating overlay that shows all fetch/XHR API calls on any page — no DevTools needed.",
   "permissions": [

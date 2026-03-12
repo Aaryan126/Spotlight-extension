@@ -20,7 +20,7 @@ const SpotlightPanel = {
   expandedConsole: new Set(), // Set of expanded console entry IDs
   activeView: 'network', // 'network' | 'console'
   isPaused: false,
-  isVisible: true,
+  isVisible: false,
   isCollapsed: false,
   isPinned: false,
 
@@ -304,6 +304,9 @@ const SpotlightPanel = {
     `;
     this.panel.appendChild(this.requestList);
 
+    // Start hidden by default (user activates via popup or shortcut)
+    this.panel.classList.add('hidden');
+    this.fab.classList.add('hidden');
     this.root.appendChild(this.panel);
 
     // Store references
@@ -1354,15 +1357,14 @@ const SpotlightPanel = {
       fullUrlForCopy = fmt.fullUrl;
     }
 
-    // Click-to-copy URL
-    urlEl.addEventListener('click', (e) => {
+    // Double-click to copy URL
+    urlEl.addEventListener('dblclick', (e) => {
       e.stopPropagation();
       navigator.clipboard.writeText(fullUrlForCopy).then(() => {
         urlEl.classList.add('url-copied');
         setTimeout(() => urlEl.classList.remove('url-copied'), 600);
       }).catch(() => {});
     });
-    urlEl.style.cursor = 'pointer';
 
     // Status badge
     const status = document.createElement('span');
@@ -1424,9 +1426,8 @@ const SpotlightPanel = {
     summary.appendChild(duration);
 
     summary.addEventListener('click', (e) => {
-      // Don't toggle expand when clicking the star or URL (copy action)
+      // Don't toggle expand when clicking the star
       if (e.target.closest('.request-star')) return;
-      if (e.target.closest('.request-url')) return;
       if (this.expanded.has(req.id)) {
         this.expanded.delete(req.id);
       } else {

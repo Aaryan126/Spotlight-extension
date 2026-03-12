@@ -2,7 +2,8 @@
   "permissions": {
     "allow": [
       "WebSearch",
-      "Bash(node:*)"
+      "Bash(node:*)",
+      "Bash(sips -z 16 16 \"/Users/aaryan/Downloads/xFu0v2S5Awy9wAAAABJRU5ErkJggg==-no-bg.png\" --out \"/Users/aaryan/Desktop/Spotlight-extension/icons/icon16.png\" && sips -z 48 48 \"/Users/aaryan/Downloads/xFu0v2S5Awy9wAAAABJRU5ErkJggg==-no-bg.png\" --out \"/Users/aaryan/Desktop/Spotlight-extension/icons/icon48.png\" && sips -z 128 128 \"/Users/aaryan/Downloads/xFu0v2S5Awy9wAAAABJRU5ErkJggg==-no-bg.png\" --out \"/Users/aaryan/Desktop/Spotlight-extension/icons/icon128.png\" && echo \"Done\")"
     ]
   }
 }
